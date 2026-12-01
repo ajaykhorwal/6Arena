@@ -72,7 +72,7 @@ MonoBehaviour:
   active: 1
   postExposure:
     m_OverrideState: 1
-    m_Value: 0.1
+    m_Value: 0
   contrast:
     m_OverrideState: 1
     m_Value: 5
@@ -106,7 +106,7 @@ MonoBehaviour:
     m_Value: {x: 0.5, y: 0.5}
   intensity:
     m_OverrideState: 1
-    m_Value: 0.08
+    m_Value: 0.04
   smoothness:
     m_OverrideState: 1
     m_Value: 0.5
@@ -134,7 +134,7 @@ MonoBehaviour:
     m_Value: 0.9
   intensity:
     m_OverrideState: 1
-    m_Value: 0.12
+    m_Value: 0.08
   scatter:
     m_OverrideState: 1
     m_Value: 0.7

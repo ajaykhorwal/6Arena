@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: acd2f8cb36113ac4081499e239ac0b51, type: 3}
+  m_Name: CharacterMovementSettings
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Movement.CharacterMovementSettings
+  walkSpeed: 2.2
+  runSpeed: 4.2
+  sprintSpeed: 6.2
+  aimSpeed: 2.6
+  crouchSpeed: 1.7
+  slideSpeed: 7
+  groundAcceleration: 24
+  groundDeceleration: 28
+  airAcceleration: 6
+  turnSpeedDegrees: 720
+  jumpHeight: 1.15
+  gravity: -24
+  terminalVelocity: 45
+  groundProbeDistance: 0.22
+  standingHeight: 1.8
+  crouchingHeight: 1.15
+  stanceChangeSpeed: 7
+  slideDuration: 0.85
+  slideFriction: 4
+  groundMask:
+    serializedVersion: 2
+    m_Bits: 4294967295

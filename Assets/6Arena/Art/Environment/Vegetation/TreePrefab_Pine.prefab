@@ -11,7 +11,7 @@ GameObject:
   - component: {fileID: 7888876555254138722}
   - component: {fileID: 3717812772146251701}
   - component: {fileID: 264492361280705254}
-  - component: {fileID: 5080543546309938597}
+  - component: {fileID: 4526050508250867684}
   m_Layer: 0
   m_Name: TreePrefab_Pine
   m_TagString: Untagged
@@ -67,6 +67,7 @@ MeshRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
+  - {fileID: 2100000, guid: 2c7704820f5243c4fb2e087b1b1ed690, type: 2}
   - {fileID: 2100000, guid: ca9d9227e8ee5c641a8d0f805b597329, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
@@ -91,8 +92,8 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!64 &5080543546309938597
-MeshCollider:
+--- !u!136 &4526050508250867684
+CapsuleCollider:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
@@ -109,7 +110,8 @@ MeshCollider:
   m_IsTrigger: 0
   m_ProvidesContacts: 0
   m_Enabled: 1
-  serializedVersion: 5
-  m_Convex: 1
-  m_CookingOptions: 30
-  m_Mesh: {fileID: 4300000, guid: feb7ca29009df7446b002ce0e7ee1a77, type: 2}
+  serializedVersion: 2
+  m_Radius: 0.28
+  m_Height: 8.5
+  m_Direction: 1
+  m_Center: {x: 0, y: 4.25, z: 0}

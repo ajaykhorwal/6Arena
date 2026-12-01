@@ -106,10 +106,10 @@ namespace SixArena.Editor
             SetInt(so, "m_AdditionalLightsShadowmapResolution", spec.AddShadowRes);
             SetFloat(so, "m_ShadowDistance", spec.ShadowDistance);
             SetInt(so, "m_ShadowCascadeCount", spec.Cascades);
-            SetInt(so, "m_SoftShadowsSupported", spec.SoftShadows ? 1 : 0);
+            SetBool(so, "m_SoftShadowsSupported", spec.SoftShadows);
             SetInt(so, "m_SoftShadowQuality", spec.SoftShadowQuality);
-            SetInt(so, "m_SupportsHDR", spec.Hdr ? 1 : 0);
-            SetInt(so, "m_EnableLODCrossFade", 1);
+            SetBool(so, "m_SupportsHDR", spec.Hdr);
+            SetBool(so, "m_EnableLODCrossFade", true);
             so.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(asset);
             return asset;
@@ -157,8 +157,8 @@ namespace SixArena.Editor
                 SetInt(elem, "skinWeights", spec.SkinWeights);
                 SetInt(elem, "antiAliasing", 0); // URP manages MSAA on the URP asset
                 SetInt(elem, "vSyncCount", 0);
-                SetInt(elem, "enableLODCrossFade", 1);
-                SetInt(elem, "streamingMipmapsActive", 1);
+                SetBool(elem, "enableLODCrossFade", true);
+                SetBool(elem, "streamingMipmapsActive", true);
 
                 SerializedProperty excluded = elem.FindPropertyRelative("excludedTargetPlatforms");
                 if (excluded != null)
@@ -197,7 +197,7 @@ namespace SixArena.Editor
         private static void SetInt(SerializedObject obj, string prop, int val)
         {
             SerializedProperty p = obj.FindProperty(prop);
-            if (p != null) p.intValue = val;
+            SetIntProperty(p, val);
         }
 
         private static void SetFloat(SerializedObject obj, string prop, float val)
@@ -206,16 +206,79 @@ namespace SixArena.Editor
             if (p != null) p.floatValue = val;
         }
 
+        private static void SetBool(SerializedObject obj, string prop, bool val)
+        {
+            SerializedProperty p = obj.FindProperty(prop);
+            SetBoolProperty(p, val);
+        }
+
         private static void SetInt(SerializedProperty parent, string prop, int val)
         {
             SerializedProperty p = parent.FindPropertyRelative(prop);
-            if (p != null) p.intValue = val;
+            SetIntProperty(p, val);
         }
 
         private static void SetFloat(SerializedProperty parent, string prop, float val)
         {
             SerializedProperty p = parent.FindPropertyRelative(prop);
             if (p != null) p.floatValue = val;
+        }
+
+        private static void SetBool(SerializedProperty parent, string prop, bool val)
+        {
+            SerializedProperty p = parent.FindPropertyRelative(prop);
+            SetBoolProperty(p, val);
+        }
+
+        private static void SetIntProperty(SerializedProperty p, int val)
+        {
+            if (p == null)
+                return;
+
+            switch (p.propertyType)
+            {
+                case SerializedPropertyType.Integer:
+                    p.intValue = val;
+                    break;
+                case SerializedPropertyType.Enum:
+                    p.enumValueIndex = Mathf.Clamp(val, 0, p.enumNames.Length - 1);
+                    break;
+                case SerializedPropertyType.Boolean:
+                    p.boolValue = val != 0;
+                    break;
+                case SerializedPropertyType.Float:
+                    p.floatValue = val;
+                    break;
+                default:
+                    Debug.LogWarning($"[6Arena] Quality property '{p.propertyPath}' has unsupported integer target type {p.propertyType}; no assignment was made.");
+                    break;
+            }
+        }
+
+        private static void SetBoolProperty(SerializedProperty p, bool val)
+        {
+            if (p == null)
+                return;
+
+            if (p.propertyType == SerializedPropertyType.Boolean)
+            {
+                p.boolValue = val;
+                return;
+            }
+
+            if (p.propertyType == SerializedPropertyType.Integer)
+            {
+                p.intValue = val ? 1 : 0;
+                return;
+            }
+
+            if (p.propertyType == SerializedPropertyType.Enum)
+            {
+                p.enumValueIndex = val ? Mathf.Min(1, p.enumNames.Length - 1) : 0;
+                return;
+            }
+
+            Debug.LogWarning($"[6Arena] Quality property '{p.propertyPath}' has unsupported boolean target type {p.propertyType}; no assignment was made.");
         }
 
         private static void SetString(SerializedProperty parent, string prop, string val)

@@ -108,6 +108,192 @@ namespace SixArena.Editor
             EditorUtility.DisplayDialog("6Arena", "Battlefield generated successfully!\n\nScene: " + ScenePath, "OK");
         }
 
+        [MenuItem("6Arena/Repair Battlefield Presentation", priority = 12)]
+        private static void RepairBattlefieldPresentation()
+        {
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
+            if (scene.path != ScenePath)
+            {
+                EditorUtility.DisplayDialog("6Arena",
+                    "Open the saved Battlefield scene before repairing its presentation.", "OK");
+                return;
+            }
+
+            EnsureDirectories();
+            var generatedRoot = FindGeneratedRoot(scene);
+            if (generatedRoot == null)
+                throw new System.InvalidOperationException("The generated Battlefield root was not found.");
+
+            var terrain = generatedRoot.GetComponentInChildren<Terrain>();
+            if (terrain == null || terrain.terrainData == null)
+                throw new System.InvalidOperationException("Battlefield Terrain or TerrainData is missing.");
+
+            Undo.RecordObject(terrain, "Repair Battlefield Presentation");
+            Undo.RecordObject(terrain.terrainData, "Refresh Battlefield Terrain Textures");
+            AssignTerrainTextures(terrain.terrainData, true);
+            terrain.materialTemplate = GetBattlefieldTerrainMaterial();
+            terrain.drawInstanced = true;
+            terrain.drawTreesAndFoliage = true;
+            terrain.heightmapPixelError = 4f;
+            terrain.basemapDistance = 1500f;
+            terrain.detailObjectDistance = 250f;
+            terrain.detailObjectDensity = 0.85f;
+            terrain.treeDistance = 1200f;
+            terrain.treeBillboardDistance = terrain.treeDistance;
+            terrain.treeMaximumFullLODCount = 1500;
+            terrain.shadowCastingMode = ShadowCastingMode.TwoSided;
+            EditorUtility.SetDirty(terrain);
+            EditorUtility.SetDirty(terrain.terrainData);
+
+            ConfigureTreePrototypeRenderers(terrain.terrainData);
+            terrain.Flush();
+            Physics.SyncTransforms();
+            BakeNavigationAndValidateSpawns(generatedRoot.transform);
+            ConfigureBattlefieldLighting(generatedRoot);
+            ConfigureBattlefieldAtmosphere();
+            ConfigureExistingVolume(generatedRoot);
+            EnsurePreviewCamera(generatedRoot.transform);
+
+            foreach (var renderer in generatedRoot.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!renderer.enabled)
+                {
+                    Undo.RecordObject(renderer, "Enable Battlefield Renderer");
+                    renderer.enabled = true;
+                    EditorUtility.SetDirty(renderer);
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+            if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene, ScenePath))
+                throw new System.InvalidOperationException("Unity failed to save the Battlefield scene.");
+
+            var validationErrors = new List<string>();
+            ValidateGeneratedBattlefield(generatedRoot, validationErrors);
+            if (validationErrors.Count > 0)
+            {
+                foreach (var error in validationErrors)
+                    Debug.LogError("[ArenaTerrainGen] Post-repair validation: " + error);
+                EditorUtility.DisplayDialog("6Arena",
+                    "Presentation repair was saved, but validation found "
+                    + validationErrors.Count + " issue(s). See the Console for details.", "OK");
+                return;
+            }
+
+            Debug.Log("[ArenaTerrainGen] Battlefield presentation repaired: URP Terrain Lit, refreshed terrain textures, "
+                + "close preview framing, reduced distance fog, upgraded URP tree meshes, and structural validation passed.");
+            EditorUtility.DisplayDialog("6Arena",
+                "Battlefield presentation and generated tree assets were updated. Structural validation passed.\n\n"
+                + "Review the Game view and Console; the terrain-tree shader advisory may remain because "
+                + "the URP-compatible full-mesh materials intentionally do not use the Built-in Render Pipeline shader.",
+                "OK");
+        }
+
+        private static Material GetBattlefieldTerrainMaterial()
+        {
+            var shader = Shader.Find("Universal Render Pipeline/Terrain/Lit");
+            if (shader == null)
+                throw new System.InvalidOperationException(
+                    "URP 17.3 Terrain Lit shader was not found; battlefield terrain was not reassigned.");
+
+            const string materialPath = "Assets/6Arena/Art/Materials/Terrain/Mat_BattlefieldTerrain.mat";
+            var material = LoadGeneratedAsset<Material>(materialPath);
+            if (material == null)
+            {
+                material = new Material(shader) { name = "Mat_BattlefieldTerrain" };
+                AssetDatabase.CreateAsset(material, materialPath);
+            }
+            else if (material.shader != shader)
+            {
+                material.shader = shader;
+                EditorUtility.SetDirty(material);
+            }
+
+            return material;
+        }
+
+        private static void ConfigureTreePrototypeRenderers(TerrainData terrainData)
+        {
+            var prototypes = terrainData.treePrototypes;
+            for (int i = 0; i < prototypes.Length; i++)
+            {
+                var prototype = prototypes[i];
+                var prefab = prototype.prefab;
+                if (prefab == null)
+                    throw new System.InvalidOperationException("A Battlefield tree prototype prefab is missing.");
+
+                string species = prefab.name.Replace("TreePrefab_", string.Empty);
+                if (species != "Pine" && species != "Oak" && species != "Birch")
+                    throw new System.InvalidOperationException("Unknown Battlefield tree prototype: " + prefab.name);
+                prototypes[i] = CreateTreePrototype(species);
+            }
+
+            terrainData.treePrototypes = prototypes;
+            EditorUtility.SetDirty(terrainData);
+        }
+
+        private static void ConfigureBattlefieldAtmosphere()
+        {
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Linear;
+            RenderSettings.fogColor = new Color(0.55f, 0.62f, 0.66f);
+            RenderSettings.fogStartDistance = 650f;
+            RenderSettings.fogEndDistance = 1800f;
+        }
+
+        private static void ConfigureBattlefieldLighting(GameObject generatedRoot)
+        {
+            var sunObject = generatedRoot.transform.Find("Sun_Directional");
+            var sun = sunObject != null ? sunObject.GetComponent<Light>() : null;
+            if (sun == null)
+                throw new System.InvalidOperationException("Battlefield directional sunlight is missing.");
+
+            Undo.RecordObject(sun, "Configure Battlefield Sunlight");
+            sun.type = LightType.Directional;
+            sun.intensity = 1.2f;
+            sun.color = new Color(1f, 0.96f, 0.84f);
+            sun.shadows = LightShadows.Soft;
+            sun.shadowStrength = 0.85f;
+            sunObject.rotation = Quaternion.Euler(45f, 225f, 0f);
+            EditorUtility.SetDirty(sun);
+            EditorUtility.SetDirty(sunObject);
+
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.52f, 0.68f, 0.86f);
+            RenderSettings.ambientEquatorColor = new Color(0.44f, 0.52f, 0.42f);
+            RenderSettings.ambientGroundColor = new Color(0.22f, 0.20f, 0.18f);
+            RenderSettings.ambientIntensity = 1f;
+        }
+
+        private static void ConfigureExistingVolume(GameObject generatedRoot)
+        {
+            var volume = generatedRoot.GetComponentInChildren<Volume>(true);
+            if (volume == null)
+                throw new System.InvalidOperationException("Battlefield Global Volume is missing.");
+
+            var profile = volume.sharedProfile;
+            if (profile == null)
+                profile = LoadGeneratedAsset<VolumeProfile>(
+                    "Assets/6Arena/Settings/BattlefieldVolumeProfile.asset");
+            if (profile == null)
+                throw new System.InvalidOperationException("Battlefield Volume Profile is missing.");
+
+            Undo.RecordObject(volume, "Repair Battlefield Volume");
+            Undo.RecordObject(profile, "Repair Battlefield Volume Profile");
+            RemoveNullVolumeComponents(profile);
+            volume.isGlobal = true;
+            volume.sharedProfile = profile;
+            GetOrAddVolumeComponent<Tonemapping>(profile).mode.Override(TonemappingMode.ACES);
+            var colorAdjustments = GetOrAddVolumeComponent<ColorAdjustments>(profile);
+            colorAdjustments.postExposure.Override(0f);
+            colorAdjustments.contrast.Override(5f);
+            colorAdjustments.saturation.Override(8f);
+            GetOrAddVolumeComponent<Bloom>(profile).intensity.Override(0.08f);
+            GetOrAddVolumeComponent<Vignette>(profile).intensity.Override(0.04f);
+            EditorUtility.SetDirty(volume);
+            EditorUtility.SetDirty(profile);
+        }
+
         // ─────────────────────────────────────────────────────────────────
         // DIRECTORIES
         // ─────────────────────────────────────────────────────────────────
@@ -425,17 +611,17 @@ namespace SixArena.Editor
         // ─────────────────────────────────────────────────────────────────
         // TERRAIN TEXTURES
         // ─────────────────────────────────────────────────────────────────
-        private static void AssignTerrainTextures(TerrainData td)
+        private static void AssignTerrainTextures(TerrainData td, bool refreshTextures = false)
         {
             Debug.Log("[ArenaTerrainGen] Generating terrain textures…");
 
             var layers = new TerrainLayer[]
             {
-                CreateTerrainLayer("Grass",   new Color(0.28f, 0.42f, 0.18f), new Color(0.18f, 0.32f, 0.10f), 8f),
-                CreateTerrainLayer("Dirt",    new Color(0.52f, 0.38f, 0.22f), new Color(0.38f, 0.26f, 0.14f), 6f),
-                CreateTerrainLayer("Rock",    new Color(0.50f, 0.46f, 0.40f), new Color(0.36f, 0.33f, 0.28f), 5f),
-                CreateTerrainLayer("Gravel",  new Color(0.44f, 0.40f, 0.34f), new Color(0.30f, 0.28f, 0.22f), 4f),
-                CreateTerrainLayer("Snow",    new Color(0.90f, 0.92f, 0.95f), new Color(0.75f, 0.80f, 0.85f), 10f),
+                CreateTerrainLayer("Grass",   new Color(0.28f, 0.42f, 0.18f), new Color(0.18f, 0.32f, 0.10f), 8f, refreshTextures),
+                CreateTerrainLayer("Dirt",    new Color(0.52f, 0.38f, 0.22f), new Color(0.38f, 0.26f, 0.14f), 6f, refreshTextures),
+                CreateTerrainLayer("Rock",    new Color(0.50f, 0.46f, 0.40f), new Color(0.36f, 0.33f, 0.28f), 5f, refreshTextures),
+                CreateTerrainLayer("Gravel",  new Color(0.44f, 0.40f, 0.34f), new Color(0.30f, 0.28f, 0.22f), 4f, refreshTextures),
+                CreateTerrainLayer("Snow",    new Color(0.90f, 0.92f, 0.95f), new Color(0.75f, 0.80f, 0.85f), 10f, refreshTextures),
             };
             td.terrainLayers = layers;
 
@@ -493,32 +679,45 @@ namespace SixArena.Editor
             Debug.Log("[ArenaTerrainGen] Splatmap painted with 5 terrain layers.");
         }
 
-        private static TerrainLayer CreateTerrainLayer(string name, Color color1, Color color2, float tileSize)
+        private static TerrainLayer CreateTerrainLayer(string name, Color color1, Color color2, float tileSize,
+            bool refreshTextures = false)
         {
-            // Generate a simple 64x64 procedural texture
-            int texSize = 64;
+            const int texSize = 128;
             var albedoPixels = new Color[texSize * texSize];
             var normalPixels = new Color[texSize * texSize];
+            int seed = GenerationSeed;
+            foreach (char character in name)
+                seed = unchecked(seed * 31 + character);
+            float offsetX = (seed & 1023) * 0.037f;
+            float offsetY = ((seed >> 10) & 1023) * 0.037f;
 
             for (int y = 0; y < texSize; y++)
             {
                 for (int x = 0; x < texSize; x++)
                 {
-                    float n1 = Mathf.PerlinNoise(x * 0.3f + 10f, y * 0.3f + 10f);
-                    float n2 = Mathf.PerlinNoise(x * 0.8f + 50f, y * 0.8f + 50f);
-                    float t  = n1 * 0.7f + n2 * 0.3f;
-                    albedoPixels[y * texSize + x] = Color.Lerp(color1, color2, t);
+                    float nx = x / (float)texSize;
+                    float ny = y / (float)texSize;
+                    float broad = Mathf.PerlinNoise(nx * 7f + offsetX, ny * 7f + offsetY);
+                    float medium = Mathf.PerlinNoise(nx * 23f + offsetX + 13f, ny * 23f + offsetY + 29f);
+                    float fine = Mathf.PerlinNoise(nx * 61f + offsetX + 47f, ny * 61f + offsetY + 61f);
+                    float t = broad * 0.55f + medium * 0.32f + fine * 0.13f;
+                    float tonal = 0.58f + 0.84f * t;
+                    var color = Color.Lerp(color1, color2, t) * tonal;
+                    albedoPixels[y * texSize + x] = new Color(color.r, color.g, color.b, 1f);
 
-                    // Simple normal map (mostly flat, slight variation)
-                    float nh = Mathf.PerlinNoise(x * 0.5f, y * 0.5f);
-                    normalPixels[y * texSize + x] = new Color(0.5f + (nh - 0.5f) * 0.1f, 0.5f + (nh - 0.5f) * 0.1f, 1f, 1f);
+                    float nh = Mathf.PerlinNoise(nx * 31f + offsetX, ny * 31f + offsetY);
+                    normalPixels[y * texSize + x] = new Color(
+                        0.5f + (nh - 0.5f) * 0.24f,
+                        0.5f + (nh - 0.5f) * 0.24f,
+                        1f,
+                        1f);
                 }
             }
 
             string albedoPath = "Assets/6Arena/Art/Terrain/Tex_" + name + "_Albedo.png";
             string normalPath = "Assets/6Arena/Art/Terrain/Tex_" + name + "_Normal.png";
-            var albedoTex = GetOrCreateTexture(albedoPath, texSize, albedoPixels, false);
-            var normalTex = GetOrCreateTexture(normalPath, texSize, normalPixels, true);
+            var albedoTex = GetOrCreateTexture(albedoPath, texSize, albedoPixels, false, refreshTextures);
+            var normalTex = GetOrCreateTexture(normalPath, texSize, normalPixels, true, refreshTextures);
 
             string layerPath = "Assets/6Arena/Art/Terrain/TerrainLayer_" + name + ".terrainlayer";
             var layer = LoadGeneratedAsset<TerrainLayer>(layerPath);
@@ -530,6 +729,7 @@ namespace SixArena.Editor
             layer.normalMapTexture = normalTex;
             layer.tileSize = new Vector2(tileSize, tileSize);
             layer.tileOffset = Vector2.zero;
+            layer.normalScale = 0.7f;
 
             if (createAsset)
                 AssetDatabase.CreateAsset(layer, layerPath);
@@ -539,10 +739,11 @@ namespace SixArena.Editor
             return layer;
         }
 
-        private static Texture2D GetOrCreateTexture(string assetPath, int size, Color[] pixels, bool normalMap)
+        private static Texture2D GetOrCreateTexture(string assetPath, int size, Color[] pixels, bool normalMap,
+            bool refreshExisting = false)
         {
             var texture = LoadGeneratedAsset<Texture2D>(assetPath);
-            if (texture == null)
+            if (texture == null || refreshExisting)
             {
                 var generated = new Texture2D(size, size, TextureFormat.RGBA32, true);
                 generated.SetPixels(pixels);
@@ -580,11 +781,13 @@ namespace SixArena.Editor
             terrainGO.transform.position = Vector3.zero;
 
             var terrain = terrainGO.GetComponent<Terrain>();
+            terrain.materialTemplate = GetBattlefieldTerrainMaterial();
             terrain.drawInstanced   = true;
-            terrain.heightmapPixelError = 8f;
-            terrain.basemapDistance = 300f;
-            terrain.treeDistance = 350f;
-            // URP/Lit tree meshes are rendered through their full draw distance, not legacy billboards.
+            terrain.heightmapPixelError = 4f;
+            terrain.basemapDistance = 1500f;
+            terrain.detailObjectDistance = 250f;
+            terrain.detailObjectDensity = 0.85f;
+            terrain.treeDistance = 1200f;
             terrain.treeBillboardDistance = terrain.treeDistance;
             terrain.treeCrossFadeLength = 10f;
             terrain.treeMaximumFullLODCount = 1500;
@@ -1271,82 +1474,191 @@ namespace SixArena.Editor
         {
             string meshPath = "Assets/6Arena/Art/Environment/Vegetation/TreeMesh_" + species + ".asset";
             var mesh = LoadGeneratedAsset<Mesh>(meshPath);
+            var generatedMesh = BuildTreeMesh(species);
             if (mesh == null)
             {
-                mesh = BuildTreeMesh(species);
+                mesh = generatedMesh;
                 AssetDatabase.CreateAsset(mesh, meshPath);
             }
-
-            var mat = GetTreeMaterial(species);
-
-            // Create a prefab for the tree prototype
-            string prefabPath = "Assets/6Arena/Art/Environment/Vegetation/TreePrefab_" + species + ".prefab";
-            var treePrefab = LoadGeneratedAsset<GameObject>(prefabPath);
-            if (treePrefab == null)
+            else
             {
-                var instance = new GameObject("TreePrefab_" + species);
-                var mf = instance.AddComponent<MeshFilter>();
-                var mr = instance.AddComponent<MeshRenderer>();
-                var mc = instance.AddComponent<MeshCollider>();
-                mf.sharedMesh     = mesh;
-                mr.sharedMaterial = mat;
-                mc.sharedMesh     = mesh;
-                mc.convex         = true;
-
-                PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
-                Object.DestroyImmediate(instance);
-                treePrefab = LoadGeneratedAsset<GameObject>(prefabPath);
+                EditorUtility.CopySerialized(generatedMesh, mesh);
+                mesh.name = "Tree_" + species;
+                EditorUtility.SetDirty(mesh);
+                Object.DestroyImmediate(generatedMesh);
             }
 
+            var materials = new[] { GetTreeBarkMaterial(), GetTreeMaterial(species) };
+
+            string prefabPath = "Assets/6Arena/Art/Environment/Vegetation/TreePrefab_" + species + ".prefab";
+            var treePrefab = LoadGeneratedAsset<GameObject>(prefabPath);
+            bool prefabExists = treePrefab != null;
+            var prefabContents = prefabExists
+                ? PrefabUtility.LoadPrefabContents(prefabPath)
+                : new GameObject("TreePrefab_" + species);
+            try
+            {
+                var meshFilter = prefabContents.GetComponent<MeshFilter>();
+                if (meshFilter == null) meshFilter = prefabContents.AddComponent<MeshFilter>();
+                meshFilter.sharedMesh = mesh;
+
+                var renderer = prefabContents.GetComponent<MeshRenderer>();
+                if (renderer == null) renderer = prefabContents.AddComponent<MeshRenderer>();
+                renderer.sharedMaterials = materials;
+                renderer.shadowCastingMode = ShadowCastingMode.On;
+                renderer.receiveShadows = true;
+
+                foreach (var collider in prefabContents.GetComponents<Collider>())
+                    if (!(collider is CapsuleCollider))
+                        Object.DestroyImmediate(collider);
+                var capsule = prefabContents.GetComponent<CapsuleCollider>();
+                if (capsule == null) capsule = prefabContents.AddComponent<CapsuleCollider>();
+                capsule.direction = 1;
+                capsule.center = Vector3.up * (GetTreeTrunkHeight(species) * 0.5f);
+                capsule.height = GetTreeTrunkHeight(species);
+                capsule.radius = GetTreeTrunkRadius(species);
+
+                PrefabUtility.SaveAsPrefabAsset(prefabContents, prefabPath);
+            }
+            finally
+            {
+                if (prefabExists)
+                    PrefabUtility.UnloadPrefabContents(prefabContents);
+                else
+                    Object.DestroyImmediate(prefabContents);
+            }
+
+            treePrefab = LoadGeneratedAsset<GameObject>(prefabPath);
             if (treePrefab == null
                 || treePrefab.GetComponent<MeshFilter>()?.sharedMesh == null
-                || treePrefab.GetComponent<MeshRenderer>()?.sharedMaterial == null
-                || treePrefab.GetComponent<MeshCollider>()?.sharedMesh == null)
+                || treePrefab.GetComponent<MeshRenderer>()?.sharedMaterials.Length != 2
+                || treePrefab.GetComponent<CapsuleCollider>() == null)
                 throw new System.InvalidOperationException("Tree prototype prefab is incomplete: " + prefabPath);
 
             return new TreePrototype { prefab = treePrefab };
         }
 
+        private static float GetTreeTrunkHeight(string species)
+        {
+            switch (species)
+            {
+                case "Pine": return 8.5f;
+                case "Oak": return 6f;
+                default: return 8f;
+            }
+        }
+
+        private static float GetTreeTrunkRadius(string species)
+        {
+            switch (species)
+            {
+                case "Pine": return 0.28f;
+                case "Oak": return 0.38f;
+                default: return 0.20f;
+            }
+        }
+
         private static Mesh BuildTreeMesh(string species)
         {
-            // Simple LOD0 tree: cylinder trunk + cone/sphere canopy
-            var meshes = new List<CombineInstance>();
+            var barkParts = new List<CombineInstance>();
+            var foliageParts = new List<CombineInstance>();
+            float trunkH = GetTreeTrunkHeight(species);
+            float trunkR = GetTreeTrunkRadius(species);
+            var trunk = BuildCylinder(trunkR, trunkH, 10);
+            barkParts.Add(new CombineInstance { mesh = trunk, transform = Matrix4x4.identity });
 
-            // Trunk (cylinder = 8-sided prism)
-            float trunkH    = species == "Pine" ? 7f : species == "Oak" ? 5f : 6f;
-            float trunkR    = species == "Birch" ? 0.15f : 0.25f;
-            var trunkMesh   = BuildCylinder(trunkR, trunkH, 8);
-            var ci1         = new CombineInstance { mesh = trunkMesh, transform = Matrix4x4.TRS(new Vector3(0, trunkH * 0.5f, 0), Quaternion.identity, Vector3.one) };
-            meshes.Add(ci1);
-
-            // Canopy
-            Mesh canopyMesh;
-            Vector3 canopyPos;
             if (species == "Pine")
             {
-                canopyMesh = BuildCone(1.6f, 5f, 10);
-                canopyPos  = new Vector3(0, trunkH + 2.5f, 0);
+                for (int tier = 0; tier < 7; tier++)
+                {
+                    float fraction = tier / 7f;
+                    float radius = Mathf.Lerp(2.35f, 0.55f, fraction);
+                    float height = Mathf.Lerp(2.9f, 1.15f, fraction);
+                    var tierMesh = BuildCone(radius, height, 12);
+                    foliageParts.Add(new CombineInstance
+                    {
+                        mesh = tierMesh,
+                        transform = Matrix4x4.TRS(
+                            new Vector3(0f, 1.4f + tier * 0.95f, 0f),
+                            Quaternion.identity,
+                            Vector3.one)
+                    });
+                }
             }
-            else if (species == "Oak")
+            else
             {
-                canopyMesh = BuildIcoSphere(2.5f, 1);
-                canopyPos  = new Vector3(0, trunkH + 2f, 0);
-            }
-            else // Birch
-            {
-                canopyMesh = BuildIcoSphere(1.8f, 1);
-                canopyPos  = new Vector3(0, trunkH + 1.6f, 0);
-            }
-            var ci2 = new CombineInstance { mesh = canopyMesh, transform = Matrix4x4.TRS(canopyPos, Quaternion.identity, Vector3.one) };
-            meshes.Add(ci2);
+                int branchCount = species == "Oak" ? 7 : 5;
+                float branchStart = species == "Oak" ? 2.5f : 4.0f;
+                float branchEnd = species == "Oak" ? 6.4f : 7.7f;
+                float leafRadius = species == "Oak" ? 1.65f : 1.05f;
+                for (int branch = 0; branch < branchCount; branch++)
+                {
+                    float angle = branch * Mathf.PI * 2f / branchCount + 0.3f;
+                    float reach = species == "Oak" ? 1.7f : 1.0f;
+                    var end = new Vector3(
+                        Mathf.Cos(angle) * reach,
+                        branchEnd - (branch % 2) * 0.45f,
+                        Mathf.Sin(angle) * reach);
+                    AddTreeBranch(barkParts, new Vector3(0f, branchStart, 0f), end,
+                        species == "Oak" ? 0.16f : 0.09f);
 
-            var combined = new Mesh { name = "Tree_" + species };
-            combined.CombineMeshes(meshes.ToArray(), true, true);
-            foreach (var part in meshes)
+                    var cluster = BuildIcoSphere(leafRadius * (0.82f + (branch % 3) * 0.08f), 0);
+                    foliageParts.Add(new CombineInstance
+                    {
+                        mesh = cluster,
+                        transform = Matrix4x4.TRS(end, Quaternion.Euler(0f, branch * 31f, 0f), Vector3.one)
+                    });
+                }
+
+                var crown = BuildIcoSphere(species == "Oak" ? 2.1f : 1.3f, 0);
+                foliageParts.Add(new CombineInstance
+                {
+                    mesh = crown,
+                    transform = Matrix4x4.TRS(
+                        new Vector3(0f, species == "Oak" ? 6.8f : 7.4f, 0f),
+                        Quaternion.identity,
+                        species == "Birch" ? new Vector3(0.9f, 1.15f, 0.9f) : Vector3.one)
+                });
+            }
+
+            return CombineTreeSubmeshes(species, barkParts, foliageParts);
+        }
+
+        private static void AddTreeBranch(List<CombineInstance> branches, Vector3 start, Vector3 end, float radius)
+        {
+            var direction = end - start;
+            var branchMesh = BuildCylinder(radius, direction.magnitude, 8);
+            branches.Add(new CombineInstance
+            {
+                mesh = branchMesh,
+                transform = Matrix4x4.TRS(start, Quaternion.FromToRotation(Vector3.up, direction.normalized), Vector3.one)
+            });
+        }
+
+        private static Mesh CombineTreeSubmeshes(string species, List<CombineInstance> barkParts,
+            List<CombineInstance> foliageParts)
+        {
+            var barkMesh = new Mesh { name = "Tree_" + species + "_Bark" };
+            barkMesh.CombineMeshes(barkParts.ToArray(), true, true);
+            var foliageMesh = new Mesh { name = "Tree_" + species + "_Foliage" };
+            foliageMesh.CombineMeshes(foliageParts.ToArray(), true, true);
+
+            foreach (var part in barkParts)
                 Object.DestroyImmediate(part.mesh);
-            combined.RecalculateNormals();
-            combined.RecalculateBounds();
-            return combined;
+            foreach (var part in foliageParts)
+                Object.DestroyImmediate(part.mesh);
+
+            var treeMesh = new Mesh { name = "Tree_" + species };
+            treeMesh.CombineMeshes(new[]
+            {
+                new CombineInstance { mesh = barkMesh, transform = Matrix4x4.identity },
+                new CombineInstance { mesh = foliageMesh, transform = Matrix4x4.identity },
+            }, false, true);
+            Object.DestroyImmediate(barkMesh);
+            Object.DestroyImmediate(foliageMesh);
+            treeMesh.RecalculateNormals();
+            treeMesh.RecalculateBounds();
+            return treeMesh;
         }
 
         private static Mesh BuildCylinder(float radius, float height, int segments)
@@ -1462,31 +1774,57 @@ namespace SixArena.Editor
         private static Material GetTreeMaterial(string species)
         {
             string matPath = "Assets/6Arena/Art/Materials/Environment/Mat_Tree_" + species + ".mat";
-            var existing = LoadGeneratedAsset<Material>(matPath);
-            if (existing != null)
-            {
-                existing.enableInstancing = true;
-                EditorUtility.SetDirty(existing);
-                return existing;
-            }
-
             var shader = Shader.Find("Universal Render Pipeline/Lit");
             if (shader == null)
                 throw new System.InvalidOperationException("The URP/Lit shader could not be found.");
-            var mat = new Material(shader);
-            mat.name = "Mat_Tree_" + species;
+            var mat = LoadGeneratedAsset<Material>(matPath);
+            if (mat == null)
+            {
+                mat = new Material(shader);
+                mat.name = "Mat_Tree_" + species;
+                AssetDatabase.CreateAsset(mat, matPath);
+            }
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
+            }
+
             switch (species)
             {
-                case "Pine":  mat.color = new Color(0.08f, 0.28f, 0.10f); break;
-                case "Oak":   mat.color = new Color(0.14f, 0.38f, 0.10f); break;
-                case "Birch": mat.color = new Color(0.20f, 0.44f, 0.14f); break;
+                case "Pine":  mat.color = new Color(0.22f, 0.38f, 0.16f); break;
+                case "Oak":   mat.color = new Color(0.34f, 0.46f, 0.20f); break;
+                case "Birch": mat.color = new Color(0.48f, 0.55f, 0.27f); break;
             }
             mat.SetFloat("_Smoothness", 0.0f);
             mat.enableInstancing = true;
-            AssetDatabase.CreateAsset(mat, matPath);
+            EditorUtility.SetDirty(mat);
             return mat;
         }
 
+        private static Material GetTreeBarkMaterial()
+        {
+            const string matPath = "Assets/6Arena/Art/Materials/Environment/Mat_Tree_Bark.mat";
+            var shader = Shader.Find("Universal Render Pipeline/Lit");
+            if (shader == null)
+                throw new System.InvalidOperationException("The URP/Lit shader could not be found.");
+
+            var material = LoadGeneratedAsset<Material>(matPath);
+            if (material == null)
+            {
+                material = new Material(shader) { name = "Mat_Tree_Bark" };
+                AssetDatabase.CreateAsset(material, matPath);
+            }
+            else if (material.shader != shader)
+            {
+                material.shader = shader;
+            }
+
+            material.color = new Color(0.34f, 0.25f, 0.17f);
+            material.SetFloat("_Smoothness", 0.08f);
+            material.enableInstancing = true;
+            EditorUtility.SetDirty(material);
+            return material;
+        }
         private static void PlaceTreeCluster(List<TreeInstance> instances, Terrain terrain, TerrainData td,
             float cx, float cz, float radius, int count, int[] protoIndices)
         {
@@ -1606,9 +1944,21 @@ namespace SixArena.Editor
 
         private static void BakeNavigationAndValidateSpawns(Transform generatedRoot)
         {
-            var navigation = new GameObject("Navigation");
-            navigation.transform.SetParent(generatedRoot, true);
-            var surface = navigation.AddComponent<NavMeshSurface>();
+            var surface = generatedRoot.GetComponentInChildren<NavMeshSurface>(true);
+            if (surface == null)
+            {
+                var navigation = generatedRoot.Find("Navigation");
+                if (navigation == null)
+                {
+                    var navigationObject = new GameObject("Navigation");
+                    navigationObject.transform.SetParent(generatedRoot, true);
+                    navigation = navigationObject.transform;
+                }
+                surface = navigation.GetComponent<NavMeshSurface>();
+                if (surface == null)
+                    surface = navigation.gameObject.AddComponent<NavMeshSurface>();
+            }
+
             surface.agentTypeID = 0;
             surface.collectObjects = CollectObjects.Volume;
             surface.center = new Vector3(TerrainSize * 0.5f, TerrainHeight * 0.5f, TerrainSize * 0.5f);
@@ -1648,11 +1998,7 @@ namespace SixArena.Editor
             RenderSettings.ambientIntensity    = 1.0f;
 
             // ── Fog ───────────────────────────────────────────────────────
-            RenderSettings.fog      = true;
-            RenderSettings.fogMode  = FogMode.Linear;
-            RenderSettings.fogColor = new Color(0.72f, 0.78f, 0.86f);
-            RenderSettings.fogStartDistance = 60f;
-            RenderSettings.fogEndDistance   = 400f;
+            ConfigureBattlefieldAtmosphere();
 
             // ── Skybox (use built-in Procedural skybox) ───────────────────
             const string skyPath = "Assets/6Arena/Art/Materials/Environment/Mat_Skybox_Day.mat";
@@ -1705,21 +2051,21 @@ namespace SixArena.Editor
 
             // Add Color Adjustments
             var ca = GetOrAddVolumeComponent<ColorAdjustments>(profile);
-            ca.postExposure.Override(0.1f);
+            ca.postExposure.Override(0f);
             ca.contrast.Override(5f);
             ca.saturation.Override(8f);
 
             // Add Bloom
             var bloom = GetOrAddVolumeComponent<Bloom>(profile);
             bloom.threshold.Override(0.9f);
-            bloom.intensity.Override(0.12f);
+            bloom.intensity.Override(0.08f);
 
             // Add Depth of Field (subtle — not gameplay-obstructive)
             // Skip DOF for FPS game clarity
 
             // Add Vignette (subtle)
             var vignette = GetOrAddVolumeComponent<Vignette>(profile);
-            vignette.intensity.Override(0.08f);
+            vignette.intensity.Override(0.04f);
             vignette.smoothness.Override(0.5f);
 
             EditorUtility.SetDirty(profile);
@@ -1750,17 +2096,21 @@ namespace SixArena.Editor
             if (terrain == null || terrain.terrainData == null)
                 throw new System.InvalidOperationException("Cannot create the battlefield preview camera without terrain.");
 
-            var center = terrain.transform.position + terrain.terrainData.size * 0.5f;
-            var cameraObject = new GameObject("BattlefieldPreviewCamera");
-            cameraObject.transform.SetParent(generatedRoot, true);
-            cameraObject.transform.position = center + new Vector3(0f, 440f, -920f);
-            cameraObject.transform.rotation = Quaternion.LookRotation(center - cameraObject.transform.position);
-
-            var camera = cameraObject.AddComponent<Camera>();
-            camera.clearFlags = CameraClearFlags.Skybox;
-            camera.fieldOfView = 62f;
-            camera.nearClipPlane = 0.3f;
-            camera.farClipPlane = 2500f;
+            var cameraObject = generatedRoot.Find("BattlefieldPreviewCamera");
+            Camera camera;
+            if (cameraObject == null)
+            {
+                var newCameraObject = new GameObject("BattlefieldPreviewCamera");
+                newCameraObject.transform.SetParent(generatedRoot, true);
+                camera = newCameraObject.AddComponent<Camera>();
+            }
+            else
+            {
+                camera = cameraObject.GetComponent<Camera>();
+                if (camera == null)
+                    camera = cameraObject.gameObject.AddComponent<Camera>();
+            }
+            ConfigurePreviewCamera(generatedRoot, terrain);
             camera.allowHDR = true;
             camera.allowMSAA = true;
 
@@ -1779,6 +2129,44 @@ namespace SixArena.Editor
             }
             if (!hasMainCamera)
                 camera.tag = "MainCamera";
+        }
+
+        private static void ConfigurePreviewCamera(Transform generatedRoot, Terrain terrain)
+        {
+            Camera previewCamera = null;
+            foreach (var camera in generatedRoot.GetComponentsInChildren<Camera>(true))
+            {
+                if (camera.name == "BattlefieldPreviewCamera")
+                {
+                    previewCamera = camera;
+                    break;
+                }
+            }
+
+            if (previewCamera == null)
+                throw new System.InvalidOperationException("Battlefield preview camera could not be created.");
+
+            var center = terrain.transform.position + terrain.terrainData.size * 0.5f;
+            Undo.RecordObject(previewCamera.transform, "Frame Battlefield Preview Camera");
+            Undo.RecordObject(previewCamera, "Configure Battlefield Preview Camera");
+            previewCamera.transform.position = center + new Vector3(0f, 100f, -220f);
+            previewCamera.transform.rotation = Quaternion.LookRotation(center - previewCamera.transform.position);
+            previewCamera.clearFlags = CameraClearFlags.Skybox;
+            previewCamera.fieldOfView = 60f;
+            previewCamera.nearClipPlane = 0.3f;
+            previewCamera.farClipPlane = 2400f;
+            previewCamera.cullingMask = ~0;
+            previewCamera.enabled = true;
+            var cameraData = previewCamera.GetComponent<UniversalAdditionalCameraData>();
+            if (cameraData == null)
+                cameraData = previewCamera.gameObject.AddComponent<UniversalAdditionalCameraData>();
+            cameraData.renderPostProcessing = true;
+            cameraData.renderShadows = true;
+            cameraData.volumeLayerMask = ~0;
+            cameraData.volumeTrigger = previewCamera.transform;
+            EditorUtility.SetDirty(previewCamera.transform);
+            EditorUtility.SetDirty(previewCamera);
+            EditorUtility.SetDirty(cameraData);
         }
 
         [MenuItem("6Arena/Validate Battlefield", priority = 11)]
@@ -1861,19 +2249,43 @@ namespace SixArena.Editor
                         errors.Add("A terrain layer is missing its albedo texture.");
                 }
             }
+            if (terrain.materialTemplate == null || terrain.materialTemplate.shader == null
+                || terrain.materialTemplate.shader.name != "Universal Render Pipeline/Terrain/Lit")
+                errors.Add("Terrain does not have the URP Terrain Lit material assigned.");
+            if (terrain.treeDistance < 1000f || terrain.treeBillboardDistance < terrain.treeDistance)
+                errors.Add("Tree draw/billboard distances do not preserve full-mesh URP tree rendering.");
             if (terrain.terrainData.treePrototypes == null || terrain.terrainData.treePrototypes.Length < 3
                 || terrain.terrainData.treeInstanceCount == 0)
                 errors.Add("Tree prototypes or placed trees are missing.");
             else
             {
+                var treeSpecies = new HashSet<string>();
                 foreach (var prototype in terrain.terrainData.treePrototypes)
                 {
+                    if (prototype.prefab != null)
+                        treeSpecies.Add(prototype.prefab.name);
                     if (prototype.prefab == null
                         || prototype.prefab.GetComponent<MeshFilter>()?.sharedMesh == null
-                        || prototype.prefab.GetComponent<MeshRenderer>()?.sharedMaterial == null
-                        || prototype.prefab.GetComponent<Collider>() == null)
-                        errors.Add("A tree prototype is missing its mesh, material, or collider.");
+                        || prototype.prefab.GetComponent<MeshRenderer>()?.sharedMaterials.Length != 2
+                        || prototype.prefab.GetComponent<CapsuleCollider>() == null)
+                    {
+                        errors.Add("A tree prototype is missing its two-material mesh or trunk collider.");
+                        continue;
+                    }
+
+                    var renderer = prototype.prefab.GetComponent<MeshRenderer>();
+                    foreach (var material in renderer.sharedMaterials)
+                    {
+                        if (material == null || material.shader == null
+                            || material.shader.name != "Universal Render Pipeline/Lit")
+                            errors.Add("Tree prototype has a missing or non-URP material: " + prototype.prefab.name);
+                    }
+
+                    if (prototype.prefab.GetComponent<MeshFilter>().sharedMesh.subMeshCount != 2)
+                        errors.Add("Tree prototype does not separate bark and foliage: " + prototype.prefab.name);
                 }
+                if (treeSpecies.Count != 3)
+                    errors.Add("Pine, Oak, and Birch tree prototypes are not all configured.");
             }
             if (terrain.terrainData.detailPrototypes == null || terrain.terrainData.detailPrototypes.Length < 2)
                 errors.Add("Grass and bush detail prototypes are missing.");
@@ -1888,13 +2300,29 @@ namespace SixArena.Editor
                 int structureColliderCount = 0;
                 foreach (var renderer in structures.GetComponentsInChildren<Renderer>(true))
                 {
+                    if (!renderer.enabled || renderer.forceRenderingOff)
+                        errors.Add("Structure renderer is disabled: " + renderer.name);
                     if (renderer.GetComponent<Collider>() == null)
                         errors.Add("Rendered structure has no collider: " + renderer.name);
                     else
                         structureColliderCount++;
+                    foreach (var material in renderer.sharedMaterials)
+                    {
+                        if (material == null || material.shader == null)
+                            errors.Add("Structure renderer has a missing material or shader: " + renderer.name);
+                    }
                 }
                 if (structureColliderCount == 0)
                     errors.Add("No collidable structures were found.");
+
+                string[] requiredLandmarks =
+                {
+                    "Watchtower_Central", "RuinedBuilding_SE_A", "AbandonedBuilding_NE",
+                    "Boulders_NW_A", "Barricade_Canyon_A", "RuinWall_SW_A"
+                };
+                foreach (var landmark in requiredLandmarks)
+                    if (structures.transform.Find(landmark) == null)
+                        errors.Add("A required Battlefield landmark is missing: " + landmark);
             }
 
             float[,] heights = terrain.terrainData.GetHeights(0, 0,
@@ -1963,10 +2391,19 @@ namespace SixArena.Editor
                 || navMeshSurface.collectObjects != CollectObjects.Volume
                 || (navMeshSurface.size - terrain.terrainData.size).sqrMagnitude > 0.01f)
                 errors.Add("NavMesh data or its terrain-sized collection bounds are invalid.");
+            else if (NavMesh.CalculateTriangulation().vertices.Length == 0)
+                errors.Add("Navigation data contains no walkable NavMesh polygons.");
             if (generatedRoot.GetComponentInChildren<Camera>() == null)
                 errors.Add("Battlefield preview camera is missing.");
             if (Camera.main == null)
                 errors.Add("Scene has no MainCamera for Game-view preview.");
+            var previewCamera = generatedRoot.GetComponentInChildren<Camera>();
+            if (previewCamera != null)
+            {
+                var cameraData = previewCamera.GetComponent<UniversalAdditionalCameraData>();
+                if (cameraData == null || !cameraData.renderPostProcessing)
+                    errors.Add("Preview camera is not configured to render the supported Volume Profile effects.");
+            }
             var volume = generatedRoot.GetComponentInChildren<Volume>();
             if (volume == null || volume.sharedProfile == null
                 || volume.sharedProfile.components.Count < 4

@@ -19,7 +19,8 @@
                 { "name": "FireMode", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000112", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "Interact", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000113", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "Scoreboard", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000114", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
-                { "name": "Pause", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000115", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
+                { "name": "Pause", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000115", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Walk", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000116", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
             ],
             "bindings": [
                 { "name": "WASD", "id": "b1b2c3d4-1111-4000-8000-000000000201", "path": "2DVector", "interactions": "", "processors": "", "groups": "", "action": "Move", "isComposite": true, "isPartOfComposite": false },
@@ -33,14 +34,15 @@
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000209", "path": "<Keyboard>/r", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Reload", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000210", "path": "<Keyboard>/space", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Jump", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000211", "path": "<Keyboard>/leftShift", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Sprint", "isComposite": false, "isPartOfComposite": false },
-                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000212", "path": "<Keyboard>/c", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Crouch", "isComposite": false, "isPartOfComposite": false },
-                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000213", "path": "<Keyboard>/v", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Slide", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000212", "path": "<Keyboard>/leftCtrl", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Crouch", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000213", "path": "<Keyboard>/leftCtrl", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Slide", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000214", "path": "<Keyboard>/1", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "PrimaryWeapon", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000215", "path": "<Keyboard>/2", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "SecondaryWeapon", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000216", "path": "<Keyboard>/b", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "FireMode", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000217", "path": "<Keyboard>/f", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Interact", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000218", "path": "<Keyboard>/tab", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Scoreboard", "isComposite": false, "isPartOfComposite": false },
-                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000219", "path": "<Keyboard>/escape", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Pause", "isComposite": false, "isPartOfComposite": false }
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000219", "path": "<Keyboard>/escape", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Pause", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000220", "path": "<Keyboard>/leftAlt", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Walk", "isComposite": false, "isPartOfComposite": false }
             ]
         }
     ],

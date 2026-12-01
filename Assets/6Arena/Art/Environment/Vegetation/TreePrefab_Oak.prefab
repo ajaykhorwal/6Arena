@@ -11,7 +11,7 @@ GameObject:
   - component: {fileID: 6607913292268302551}
   - component: {fileID: 3933735908483893509}
   - component: {fileID: 8223312363801143514}
-  - component: {fileID: 3176378955350953714}
+  - component: {fileID: 4519122455488753942}
   m_Layer: 0
   m_Name: TreePrefab_Oak
   m_TagString: Untagged
@@ -67,6 +67,7 @@ MeshRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
+  - {fileID: 2100000, guid: 2c7704820f5243c4fb2e087b1b1ed690, type: 2}
   - {fileID: 2100000, guid: 79ef99dc8bad13d41947500ccc1da83e, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
@@ -91,8 +92,8 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!64 &3176378955350953714
-MeshCollider:
+--- !u!136 &4519122455488753942
+CapsuleCollider:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
@@ -109,7 +110,8 @@ MeshCollider:
   m_IsTrigger: 0
   m_ProvidesContacts: 0
   m_Enabled: 1
-  serializedVersion: 5
-  m_Convex: 1
-  m_CookingOptions: 30
-  m_Mesh: {fileID: 4300000, guid: e5b5a3e09465f964da1fc9a68e73d749, type: 2}
+  serializedVersion: 2
+  m_Radius: 0.38
+  m_Height: 6
+  m_Direction: 1
+  m_Center: {x: 0, y: 3, z: 0}

@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1ffce20f9fe625243a635fc7b1c6e8ac, type: 3}
+  m_Name: Muzzle_Suppressor
+  m_EditorClassIdentifier: SixArena.Core::SixArena.Core.WeaponAttachmentSO
+  attachmentId: muzzle_suppressor
+  displayName: Tactical Suppressor
+  slot: 1
+  rarity: 3
+  spreadMultiplier: 0.9
+  recoilMultiplier: 0.85
+  reloadDurationMultiplier: 1
+  extraMagazineCapacity: 0
+  adsFovOverride: 0
+  usesMagnifiedScope: 0
+  suppressesMuzzleFlashAndAudio: 1

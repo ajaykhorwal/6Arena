@@ -20,7 +20,16 @@
                 { "name": "Interact", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000113", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "Scoreboard", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000114", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
                 { "name": "Pause", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000115", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
-                { "name": "Walk", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000116", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
+                { "name": "Walk", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000116", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Prone", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000117", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "CameraToggle", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000118", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Melee", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000119", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Grenade", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000120", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Heal", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000121", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Inventory", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000122", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "MeleeWeapon", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000123", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "GrenadeWeapon", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000124", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false },
+                { "name": "Inspect", "type": "Button", "id": "a1b2c3d4-1111-4000-8000-000000000125", "expectedControlType": "Button", "processors": "", "interactions": "", "initialStateCheck": false }
             ],
             "bindings": [
                 { "name": "WASD", "id": "b1b2c3d4-1111-4000-8000-000000000201", "path": "2DVector", "interactions": "", "processors": "", "groups": "", "action": "Move", "isComposite": true, "isPartOfComposite": false },
@@ -42,7 +51,16 @@
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000217", "path": "<Keyboard>/f", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Interact", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000218", "path": "<Keyboard>/tab", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Scoreboard", "isComposite": false, "isPartOfComposite": false },
                 { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000219", "path": "<Keyboard>/escape", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Pause", "isComposite": false, "isPartOfComposite": false },
-                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000220", "path": "<Keyboard>/leftAlt", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Walk", "isComposite": false, "isPartOfComposite": false }
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000220", "path": "<Keyboard>/leftAlt", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Walk", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000221", "path": "<Keyboard>/z", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Prone", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000222", "path": "<Keyboard>/c", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "CameraToggle", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000223", "path": "<Keyboard>/v", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Melee", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000224", "path": "<Keyboard>/g", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Grenade", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000225", "path": "<Keyboard>/h", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Heal", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000226", "path": "<Keyboard>/i", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Inventory", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000227", "path": "<Keyboard>/3", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "MeleeWeapon", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000228", "path": "<Keyboard>/4", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "GrenadeWeapon", "isComposite": false, "isPartOfComposite": false },
+                { "name": "", "id": "b1b2c3d4-1111-4000-8000-000000000229", "path": "<Keyboard>/y", "interactions": "", "processors": "", "groups": "KeyboardMouse", "action": "Inspect", "isComposite": false, "isPartOfComposite": false }
             ]
         }
     ],

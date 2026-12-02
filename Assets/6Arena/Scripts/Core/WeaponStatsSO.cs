@@ -10,6 +10,7 @@ namespace SixArena.Core
     {
         [Header("Identity")]
         public WeaponId weaponId = WeaponId.AssaultRifle;
+        public WeaponCategory category = WeaponCategory.AssaultRifle;
         public WeaponSlot slot = WeaponSlot.Primary;
         public string displayName = "VX-17 Tactical Carbine";
         public string categoryLabel = "Assault Rifle";
@@ -19,8 +20,10 @@ namespace SixArena.Core
         [Header("Firing & Ballistics")]
         public FireMode defaultFireMode = FireMode.FullAuto;
         public bool supportsFireModeToggle = true;
+        public int burstCount = 3;
         public float roundsPerMinute = 680f;
         public int pelletsPerShot = 1;
+        public float projectileSpeedMetersPerSec = 0f;
         public float baseDamage = 28f;
         public float headshotMultiplier = 2.0f;
         public float limbMultiplier = 0.78f;
@@ -51,6 +54,13 @@ namespace SixArena.Core
         public float adsTransitionSpeed = 12f;
         public bool usesMagnifiedScope = false;
         public float adsMovementSpeedMultiplier = 0.72f;
+
+        [Header("Melee & Grenades")]
+        public float meleeRangeMeters = 2.2f;
+        public float meleeArcDegrees = 65f;
+        public float throwForce = 18f;
+        public float fuseSeconds = 3.2f;
+        public float explosionRadiusMeters = 7.5f;
 
         [Header("Presentation Prefabs & Audio")]
         public GameObject viewModelPrefab;

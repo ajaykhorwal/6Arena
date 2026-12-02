@@ -1,0 +1,61 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7988cf2d2aebd1348af07ce921ba68a9, type: 3}
+  m_Name: Sniper_AX50
+  m_EditorClassIdentifier: SixArena.Core::SixArena.Core.WeaponStatsSO
+  weaponId: 3
+  category: 3
+  slot: 0
+  displayName: AX-50 Longbow
+  categoryLabel: Sniper Rifle
+  description: Balanced mid-to-long range tactical rifle.
+  defaultFireMode: 3
+  supportsFireModeToggle: 0
+  burstCount: 3
+  roundsPerMinute: 42
+  pelletsPerShot: 1
+  projectileSpeedMetersPerSec: 0
+  baseDamage: 95
+  headshotMultiplier: 2.5
+  limbMultiplier: 0.78
+  effectiveRangeMeters: 160
+  maxRangeMeters: 400
+  minDamageFalloffFactor: 0.45
+  armorPenetrationRatio: 0.65
+  materialPenetrationPower: 1
+  uiAccuracyRating: 78
+  hipFireSpreadDegrees: 5.5
+  adsSpreadDegrees: 0.03
+  movementSpreadPenalty: 1.6
+  verticalRecoilPerShot: 4.2
+  horizontalRecoilJitter: 0.55
+  recoilRecoverySpeed: 9
+  magazineCapacity: 5
+  startingReserveAmmo: 25
+  reloadDurationSeconds: 2.9
+  equipDurationSeconds: 0.45
+  adsFieldOfView: 22
+  adsTransitionSpeed: 12
+  usesMagnifiedScope: 1
+  adsMovementSpeedMultiplier: 0.72
+  meleeRangeMeters: 2.2
+  meleeArcDegrees: 65
+  throwForce: 18
+  fuseSeconds: 3.2
+  explosionRadiusMeters: 7.5
+  viewModelPrefab: {fileID: 0}
+  worldModelPrefab: {fileID: 0}
+  fireClip: {fileID: 0}
+  fireDistantClip: {fileID: 0}
+  reloadClip: {fileID: 0}
+  dryFireClip: {fileID: 0}
+  equipClip: {fileID: 0}

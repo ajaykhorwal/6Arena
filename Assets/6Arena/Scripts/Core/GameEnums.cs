@@ -16,7 +16,21 @@ namespace SixArena.Core
     }
 
     /// <summary>
-    /// Playable weapon categories. Every player selects one Primary and carries the standard Pistol.
+    /// High-level weapon category for animation, ballistics, and UI behavior.
+    /// </summary>
+    public enum WeaponCategory : byte
+    {
+        AssaultRifle = 0,
+        SMG = 1,
+        Shotgun = 2,
+        SniperRifle = 3,
+        Pistol = 4,
+        Melee = 5,
+        Grenade = 6
+    }
+
+    /// <summary>
+    /// Playable weapon identifiers.
     /// </summary>
     public enum WeaponId : byte
     {
@@ -25,7 +39,11 @@ namespace SixArena.Core
         SMG = 2,
         SniperRifle = 3,
         Shotgun = 4,
-        Pistol = 5
+        Pistol = 5,
+        CombatKnife = 6,
+        FragGrenade = 7,
+        SmokeGrenade = 8,
+        FlashGrenade = 9
     }
 
     /// <summary>
@@ -34,7 +52,9 @@ namespace SixArena.Core
     public enum WeaponSlot : byte
     {
         Primary = 0,
-        Secondary = 1
+        Secondary = 1,
+        Melee = 2,
+        Throwable = 3
     }
 
     /// <summary>
@@ -57,6 +77,18 @@ namespace SixArena.Core
         Body = 0,
         Head = 1,
         Limb = 2
+    }
+
+    /// <summary>
+    /// Loot rarity tiers for Battle Royale ground loot, crates, and attachments.
+    /// </summary>
+    public enum LootRarity : byte
+    {
+        Common = 0,
+        Uncommon = 1,
+        Rare = 2,
+        Epic = 3,
+        Legendary = 4
     }
 
     /// <summary>

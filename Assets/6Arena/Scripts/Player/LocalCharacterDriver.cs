@@ -1,5 +1,7 @@
-using SixArena.Movement;
+using System;
 using SixArena.Combat;
+using SixArena.Movement;
+using SixArena.Settings;
 using UnityEngine;
 
 namespace SixArena.Player
@@ -20,8 +22,13 @@ namespace SixArena.Player
         [SerializeField] private CharacterAnimationDriver animationDriver;
         [SerializeField] private CharacterHealth health;
         [SerializeField] private WeaponController weaponController;
+        [SerializeField] private FirstPersonViewRig firstPersonRig;
+        [SerializeField] private PlayerInventoryController inventoryController;
+        [SerializeField] private PlayerInteractionController interactionController;
 
         private bool cursorLocked;
+        public event Action InventoryToggleRequested;
+        public event Action PauseToggleRequested;
 
         private void Awake()
         {
@@ -39,6 +46,24 @@ namespace SixArena.Player
                 health = GetComponent<CharacterHealth>();
             if (weaponController == null)
                 weaponController = GetComponent<WeaponController>();
+            if (firstPersonRig == null)
+                firstPersonRig = GetComponentInChildren<FirstPersonViewRig>(true);
+            if (inventoryController == null)
+                inventoryController = GetComponent<PlayerInventoryController>();
+            if (interactionController == null)
+                interactionController = GetComponent<PlayerInteractionController>();
+
+            ApplyUserSettings();
+        }
+
+        public void ApplyUserSettings()
+        {
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            if (cameraController != null)
+            {
+                cameraController.SetSensitivity(0.12f * s.mouseSensitivity, s.adsSensitivityMultiplier, s.invertY);
+                cameraController.SetPerspective(s.defaultFirstPerson ? CameraPerspectiveMode.FirstPerson : CameraPerspectiveMode.ThirdPerson);
+            }
         }
 
         private void OnEnable()
@@ -78,7 +103,15 @@ namespace SixArena.Player
 
             CharacterCommand command = inputSource.ConsumeCommand();
             if (command.PausePressed)
+            {
                 SetCursorLocked(!cursorLocked);
+                PauseToggleRequested?.Invoke();
+            }
+            if (command.InventoryPressed)
+            {
+                SetCursorLocked(!cursorLocked);
+                InventoryToggleRequested?.Invoke();
+            }
             if (!cursorLocked && command.FirePressed)
                 SetCursorLocked(true);
 
@@ -95,11 +128,60 @@ namespace SixArena.Player
                 command.AimHeld = false;
             }
 
+            if (command.CameraTogglePressed)
+                cameraController.TogglePerspective();
+
             cameraController.ApplyLook(command.Look, command.AimHeld);
+            if (cameraController.PlayerCamera != null)
+            {
+                Transform camT = cameraController.PlayerCamera.transform;
+                animationDriver.SetAimDirection(camT.position + camT.forward * 25f);
+            }
             motor.Simulate(command, cameraController.Yaw, Time.deltaTime);
             animationDriver.Synchronize(command, motor, Time.deltaTime);
+
+            bool isReloading = weaponController != null && weaponController.IsReloading;
             if (weaponController != null)
+            {
+                animationDriver.SetWeaponState(weaponController.GetAnimationWeaponType(), weaponController.HasWeaponEquipped);
                 weaponController.Simulate(command);
+                if (command.FirePressed)
+                {
+                    animationDriver.TriggerFire();
+                    if (firstPersonRig != null)
+                        firstPersonRig.TriggerFireKick();
+                    if (cameraController.IsFirstPerson)
+                        cameraController.AddRecoil(0.9f, UnityEngine.Random.Range(-0.25f, 0.25f));
+                }
+                if (command.ReloadPressed)
+                    animationDriver.TriggerReload();
+                if (command.PrimaryWeaponPressed || command.SecondaryWeaponPressed || command.MeleeWeaponPressed || command.GrenadeWeaponPressed)
+                {
+                    animationDriver.TriggerWeaponSwitch();
+                    if (firstPersonRig != null)
+                        firstPersonRig.TriggerWeaponSwitch();
+                }
+            }
+            if (firstPersonRig != null)
+                firstPersonRig.UpdateRig(command, motor, isReloading, Time.deltaTime);
+            if (command.MeleePressed)
+                animationDriver.TriggerMelee();
+            if (command.GrenadePressed)
+                animationDriver.TriggerGrenade();
+            if (command.HealPressed)
+            {
+                if (inventoryController != null)
+                    inventoryController.RequestUseHealing();
+                else
+                    animationDriver.TriggerAction(CharacterAnimAction.Heal);
+            }
+            if (command.InteractPressed)
+            {
+                if (interactionController != null)
+                    interactionController.TryInteract();
+                else
+                    animationDriver.TriggerAction(CharacterAnimAction.LootPickup);
+            }
         }
 
         private void LateUpdate()

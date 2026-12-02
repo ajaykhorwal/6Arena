@@ -1,0 +1,61 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7988cf2d2aebd1348af07ce921ba68a9, type: 3}
+  m_Name: AssaultRifle_VX17
+  m_EditorClassIdentifier: SixArena.Core::SixArena.Core.WeaponStatsSO
+  weaponId: 1
+  category: 0
+  slot: 0
+  displayName: VX-17 Tactical Carbine
+  categoryLabel: Assault Rifle
+  description: Balanced mid-to-long range tactical rifle.
+  defaultFireMode: 1
+  supportsFireModeToggle: 1
+  burstCount: 3
+  roundsPerMinute: 680
+  pelletsPerShot: 1
+  projectileSpeedMetersPerSec: 0
+  baseDamage: 28
+  headshotMultiplier: 2
+  limbMultiplier: 0.78
+  effectiveRangeMeters: 65
+  maxRangeMeters: 180
+  minDamageFalloffFactor: 0.45
+  armorPenetrationRatio: 0.65
+  materialPenetrationPower: 1
+  uiAccuracyRating: 78
+  hipFireSpreadDegrees: 2.2
+  adsSpreadDegrees: 0.25
+  movementSpreadPenalty: 1.6
+  verticalRecoilPerShot: 1.35
+  horizontalRecoilJitter: 0.55
+  recoilRecoverySpeed: 9
+  magazineCapacity: 30
+  startingReserveAmmo: 150
+  reloadDurationSeconds: 2.15
+  equipDurationSeconds: 0.45
+  adsFieldOfView: 48
+  adsTransitionSpeed: 12
+  usesMagnifiedScope: 0
+  adsMovementSpeedMultiplier: 0.72
+  meleeRangeMeters: 2.2
+  meleeArcDegrees: 65
+  throwForce: 18
+  fuseSeconds: 3.2
+  explosionRadiusMeters: 7.5
+  viewModelPrefab: {fileID: 0}
+  worldModelPrefab: {fileID: 0}
+  fireClip: {fileID: 0}
+  fireDistantClip: {fileID: 0}
+  reloadClip: {fileID: 0}
+  dryFireClip: {fileID: 0}
+  equipClip: {fileID: 0}

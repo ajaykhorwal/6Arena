@@ -1,0 +1,18 @@
+Grab3D CC0 Realistic & Combat Human Characters
+==============================================
+
+Source: https://grab3d.com
+License: CC0 1.0 Universal (Public Domain Dedication)
+         https://creativecommons.org/publicdomain/zero/1.0/
+
+Included rigged FBX models (with embedded PBR textures + walk/run clips):
+1. Soldier        - Assets/6Arena/Art/Characters/External/Grab3DCC0/Soldier/soldier-rigged.fbx
+2. Cyborg         - Assets/6Arena/Art/Characters/External/Grab3DCC0/Cyborg/cyborg-rigged.fbx
+3. SciFiSoldier   - Assets/6Arena/Art/Characters/External/Grab3DCC0/SciFiSoldier/sci-fi-soldier-rigged.fbx
+4. Ninja          - Assets/6Arena/Art/Characters/External/Grab3DCC0/Ninja/ninja-rigged.fbx
+5. Samurai        - Assets/6Arena/Art/Characters/External/Grab3DCC0/Samurai/samurai-rigged.fbx
+6. ManBase        - Assets/6Arena/Art/Characters/External/Grab3DCC0/ManBase/man-base-character-rigged.fbx
+7. WomanBase      - Assets/6Arena/Art/Characters/External/Grab3DCC0/WomanBase/woman-base-character-rigged.fbx
+8. CasualMan      - Assets/6Arena/Art/Characters/External/Grab3DCC0/CasualMan/man-rigged.fbx
+9. Pirate         - Assets/6Arena/Art/Characters/External/Grab3DCC0/Pirate/pirate-rigged.fbx
+10. Astronaut     - Assets/6Arena/Art/Characters/External/Grab3DCC0/Astronaut/astronaut-in-spacesuit-rigged.fbx

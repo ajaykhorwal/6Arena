@@ -50,8 +50,10 @@ namespace SixArena.Settings
         public float musicVolume = 0.45f;
         public float sfxVolume = 0.9f;
 
-        // Identity
+        // Identity & Camera Preference
         public string playerName = "Operator";
+        public int selectedCharacterIndex = 0;
+        public bool defaultFirstPerson = false;
 
         /// <summary>
         /// Clamps settings values to safe runtime ranges after loading from disk.

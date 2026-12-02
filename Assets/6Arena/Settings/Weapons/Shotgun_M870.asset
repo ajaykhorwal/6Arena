@@ -1,0 +1,61 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7988cf2d2aebd1348af07ce921ba68a9, type: 3}
+  m_Name: Shotgun_M870
+  m_EditorClassIdentifier: SixArena.Core::SixArena.Core.WeaponStatsSO
+  weaponId: 4
+  category: 2
+  slot: 0
+  displayName: Breacher M870
+  categoryLabel: Shotgun
+  description: Balanced mid-to-long range tactical rifle.
+  defaultFireMode: 4
+  supportsFireModeToggle: 0
+  burstCount: 3
+  roundsPerMinute: 75
+  pelletsPerShot: 8
+  projectileSpeedMetersPerSec: 0
+  baseDamage: 18
+  headshotMultiplier: 1.5
+  limbMultiplier: 0.78
+  effectiveRangeMeters: 14
+  maxRangeMeters: 38
+  minDamageFalloffFactor: 0.45
+  armorPenetrationRatio: 0.65
+  materialPenetrationPower: 1
+  uiAccuracyRating: 78
+  hipFireSpreadDegrees: 4.8
+  adsSpreadDegrees: 3.1
+  movementSpreadPenalty: 1.6
+  verticalRecoilPerShot: 3.2
+  horizontalRecoilJitter: 0.55
+  recoilRecoverySpeed: 9
+  magazineCapacity: 8
+  startingReserveAmmo: 32
+  reloadDurationSeconds: 2.6
+  equipDurationSeconds: 0.45
+  adsFieldOfView: 56
+  adsTransitionSpeed: 12
+  usesMagnifiedScope: 0
+  adsMovementSpeedMultiplier: 0.72
+  meleeRangeMeters: 2.2
+  meleeArcDegrees: 65
+  throwForce: 18
+  fuseSeconds: 3.2
+  explosionRadiusMeters: 7.5
+  viewModelPrefab: {fileID: 0}
+  worldModelPrefab: {fileID: 0}
+  fireClip: {fileID: 0}
+  fireDistantClip: {fileID: 0}
+  reloadClip: {fileID: 0}
+  dryFireClip: {fileID: 0}
+  equipClip: {fileID: 0}

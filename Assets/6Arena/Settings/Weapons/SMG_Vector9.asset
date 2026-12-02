@@ -1,0 +1,61 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7988cf2d2aebd1348af07ce921ba68a9, type: 3}
+  m_Name: SMG_Vector9
+  m_EditorClassIdentifier: SixArena.Core::SixArena.Core.WeaponStatsSO
+  weaponId: 2
+  category: 1
+  slot: 0
+  displayName: KR-9 Submachine Gun
+  categoryLabel: SMG
+  description: Balanced mid-to-long range tactical rifle.
+  defaultFireMode: 1
+  supportsFireModeToggle: 1
+  burstCount: 3
+  roundsPerMinute: 920
+  pelletsPerShot: 1
+  projectileSpeedMetersPerSec: 0
+  baseDamage: 19
+  headshotMultiplier: 1.75
+  limbMultiplier: 0.78
+  effectiveRangeMeters: 32
+  maxRangeMeters: 95
+  minDamageFalloffFactor: 0.45
+  armorPenetrationRatio: 0.65
+  materialPenetrationPower: 1
+  uiAccuracyRating: 78
+  hipFireSpreadDegrees: 1.6
+  adsSpreadDegrees: 0.45
+  movementSpreadPenalty: 1.6
+  verticalRecoilPerShot: 0.9
+  horizontalRecoilJitter: 0.55
+  recoilRecoverySpeed: 9
+  magazineCapacity: 36
+  startingReserveAmmo: 180
+  reloadDurationSeconds: 1.75
+  equipDurationSeconds: 0.45
+  adsFieldOfView: 52
+  adsTransitionSpeed: 12
+  usesMagnifiedScope: 0
+  adsMovementSpeedMultiplier: 0.72
+  meleeRangeMeters: 2.2
+  meleeArcDegrees: 65
+  throwForce: 18
+  fuseSeconds: 3.2
+  explosionRadiusMeters: 7.5
+  viewModelPrefab: {fileID: 0}
+  worldModelPrefab: {fileID: 0}
+  fireClip: {fileID: 0}
+  fireDistantClip: {fileID: 0}
+  reloadClip: {fileID: 0}
+  dryFireClip: {fileID: 0}
+  equipClip: {fileID: 0}

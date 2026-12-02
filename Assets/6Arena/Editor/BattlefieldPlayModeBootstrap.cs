@@ -1,0 +1,100 @@
+using SixArena.Player;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace SixArena.Editor
+{
+    [InitializeOnLoad]
+    internal static class BattlefieldPlayModeBootstrap
+    {
+        private const string BattlefieldScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
+        private const string PlayerPrefabPath = "Assets/6Arena/Prefabs/Characters/TacticalSoldier.prefab";
+        private const string SpawnPointName = "Spawn_SW_OpenValley";
+        private const string PreviewCameraName = "BattlefieldPreviewCamera";
+
+        private static bool setupAttempted;
+
+        static BattlefieldPlayModeBootstrap()
+        {
+            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+        }
+
+        private static void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.ExitingEditMode)
+            {
+                setupAttempted = false;
+                return;
+            }
+
+            if (state != PlayModeStateChange.EnteredPlayMode || setupAttempted)
+                return;
+
+            setupAttempted = true;
+            if (SceneManager.GetActiveScene().path != BattlefieldScenePath)
+                return;
+
+            DisablePreviewCamera();
+
+            foreach (CharacterOwnership ownership in Object.FindObjectsByType<CharacterOwnership>(FindObjectsSortMode.None))
+            {
+                if (ownership.IsLocallyOwned)
+                {
+                    Debug.Log("[6Arena] Battlefield already has a locally owned character; skipping player spawn.");
+                    return;
+                }
+            }
+
+            SpawnLocalPlayer();
+        }
+
+        private static void DisablePreviewCamera()
+        {
+            GameObject previewObject = GameObject.Find(PreviewCameraName);
+            if (previewObject == null)
+                return;
+
+            Camera previewCamera = previewObject.GetComponent<Camera>();
+            if (previewCamera != null)
+                previewCamera.enabled = false;
+            previewObject.tag = "Untagged";
+        }
+
+        private static void SpawnLocalPlayer()
+        {
+            GameObject spawnObject = GameObject.Find(SpawnPointName);
+            if (spawnObject == null)
+            {
+                Debug.LogError($"[6Arena] Cannot spawn Battlefield player: {SpawnPointName} was not found.");
+                return;
+            }
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PlayerPrefabPath);
+            if (prefab == null)
+            {
+                Debug.LogError($"[6Arena] Cannot spawn Battlefield player: prefab not found at {PlayerPrefabPath}.");
+                return;
+            }
+
+            CharacterOwnership prefabOwnership = prefab.GetComponent<CharacterOwnership>();
+            ThirdPersonCameraController prefabCameraController = prefab.GetComponent<ThirdPersonCameraController>();
+            if (prefabOwnership == null || prefabCameraController == null || prefabCameraController.PlayerCamera == null)
+            {
+                Debug.LogError("[6Arena] TacticalSoldier prefab is missing its ownership or gameplay camera setup.");
+                return;
+            }
+
+            Vector3 spawnPosition = spawnObject.transform.position + Vector3.up * 0.08f;
+            GameObject player = Object.Instantiate(prefab, spawnPosition, spawnObject.transform.rotation);
+            player.name = "LocalCharacter_Battlefield";
+
+            ThirdPersonCameraController cameraController = player.GetComponent<ThirdPersonCameraController>();
+            cameraController.PlayerCamera.gameObject.tag = "MainCamera";
+            player.GetComponent<CharacterOwnership>().SetOwnership(0, true);
+
+            Debug.Log($"[6Arena] Spawned locally owned TacticalSoldier at {spawnPosition:F2}.");
+        }
+    }
+}

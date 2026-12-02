@@ -1,4 +1,5 @@
 using System;
+using SixArena.Core;
 using UnityEngine;
 
 namespace SixArena.Settings
@@ -50,8 +51,12 @@ namespace SixArena.Settings
         public float musicVolume = 0.45f;
         public float sfxVolume = 0.9f;
 
-        // Identity
+        // Identity & Camera Preference
         public string playerName = "Operator";
+        public int selectedCharacterIndex = 0;
+        public WeaponId selectedPrimaryWeaponId = WeaponId.AssaultRifle;
+        public WeaponId selectedSecondaryWeaponId = WeaponId.SMG;
+        public bool defaultFirstPerson = false;
 
         /// <summary>
         /// Clamps settings values to safe runtime ranges after loading from disk.
@@ -72,6 +77,11 @@ namespace SixArena.Settings
             masterVolume = Mathf.Clamp01(masterVolume);
             musicVolume = Mathf.Clamp01(musicVolume);
             sfxVolume = Mathf.Clamp01(sfxVolume);
+
+            if (selectedPrimaryWeaponId != WeaponId.AssaultRifle && selectedPrimaryWeaponId != WeaponId.SniperRifle)
+                selectedPrimaryWeaponId = WeaponId.AssaultRifle;
+            if (selectedSecondaryWeaponId != WeaponId.SMG && selectedSecondaryWeaponId != WeaponId.Shotgun)
+                selectedSecondaryWeaponId = WeaponId.SMG;
 
             if (string.IsNullOrWhiteSpace(playerName))
             {

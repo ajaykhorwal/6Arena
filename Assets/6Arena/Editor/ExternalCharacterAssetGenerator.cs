@@ -158,14 +158,14 @@ namespace SixArena.Editor
                 animator.applyRootMotion = false;
                 animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
 
-                CharacterOwnership ownership = character.GetComponent<CharacterOwnership>() ?? character.AddComponent<CharacterOwnership>();
-                CharacterInputSource input = character.GetComponent<CharacterInputSource>() ?? character.AddComponent<CharacterInputSource>();
-                CharacterMotor motor = character.GetComponent<CharacterMotor>() ?? character.AddComponent<CharacterMotor>();
-                ThirdPersonCameraController cameraController = character.GetComponent<ThirdPersonCameraController>() ?? character.AddComponent<ThirdPersonCameraController>();
-                CharacterAnimationDriver animationDriver = character.GetComponent<CharacterAnimationDriver>() ?? character.AddComponent<CharacterAnimationDriver>();
-                CharacterHealth health = character.GetComponent<CharacterHealth>() ?? character.AddComponent<CharacterHealth>();
-                LocalCharacterDriver driver = character.GetComponent<LocalCharacterDriver>() ?? character.AddComponent<LocalCharacterDriver>();
-                WeaponController weaponController = character.GetComponent<WeaponController>() ?? character.AddComponent<WeaponController>();
+                CharacterOwnership ownership = GetOrAdd<CharacterOwnership>(character);
+                CharacterInputSource input = GetOrAdd<CharacterInputSource>(character);
+                CharacterMotor motor = GetOrAdd<CharacterMotor>(character);
+                ThirdPersonCameraController cameraController = GetOrAdd<ThirdPersonCameraController>(character);
+                CharacterAnimationDriver animationDriver = GetOrAdd<CharacterAnimationDriver>(character);
+                CharacterHealth health = GetOrAdd<CharacterHealth>(character);
+                LocalCharacterDriver driver = GetOrAdd<LocalCharacterDriver>(character);
+                WeaponController weaponController = GetOrAdd<WeaponController>(character);
                 ConfigureAssaultRifle(character, weaponController, assaultRifle);
 
                 Transform cameraPivot = character.transform.Find("CameraPivot");
@@ -866,6 +866,14 @@ namespace SixArena.Editor
                     return root;
             }
             return null;
+        }
+
+        private static T GetOrAdd<T>(GameObject target) where T : Component
+        {
+            T component = target.GetComponent<T>();
+            if (component == null)
+                component = target.AddComponent<T>();
+            return component;
         }
 
         private static void EnsureFolder(string path)

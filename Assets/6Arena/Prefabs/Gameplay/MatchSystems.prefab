@@ -1,0 +1,150 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1714002318717099770
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 5241778948803453899}
+  - component: {fileID: 6339027553317865522}
+  - component: {fileID: 6683291248842826524}
+  - component: {fileID: 2582134519372866746}
+  - component: {fileID: 534901305253200405}
+  m_Layer: 0
+  m_Name: MatchSystems
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &5241778948803453899
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &6339027553317865522
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
+  GlobalObjectIdHash: 3111446169
+  InScenePlacedSourceGlobalObjectIdHash: 0
+  m_InScenePlacedDisabledByDefault: 0
+  DeferredDespawnTick: 0
+  Ownership: 1
+  AlwaysReplicateAsRoot: 0
+  SynchronizeTransform: 1
+  m_InScenePlaced: 1
+  ActiveSceneSynchronization: 0
+  SceneMigrationSynchronization: 0
+  SpawnWithObservers: 1
+  DontDestroyWithOwner: 0
+  AutoObjectParentSync: 1
+  SyncOwnerTransformWhenParented: 1
+  AllowOwnerToParent: 0
+--- !u!114 &6683291248842826524
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 373e342e8b3d16a4fbba3230c9a1fb83, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Multiplayer.MatchManager
+  ShowTopMostFoldoutHeaderGroup: 1
+  characterPrefabs:
+  - {fileID: 7662690939755257662, guid: 98588930c9cf1c1499cf178647facf5f, type: 3}
+  - {fileID: 6456317536077320289, guid: 60460ceb6fa7bcc4cb1260b144d141d7, type: 3}
+  - {fileID: 3348732951028167660, guid: 35fdd6191afc52741bf86ca9d4170dfa, type: 3}
+  - {fileID: 1965242782423111686, guid: a31168991fb3b5944bf11240c850eba0, type: 3}
+  - {fileID: 3708298844200497134, guid: b77455ac72f0cf84aac414c9925b135d, type: 3}
+  - {fileID: 2500011628012301900, guid: c4965b5417409684d84fae0a26e62f15, type: 3}
+  - {fileID: 5194084334166185404, guid: 35c153171d02b0148999af05acfcca6b, type: 3}
+  - {fileID: 6816854322089339842, guid: 2a0649e1730b41a43ba47775059ad0d3, type: 3}
+  - {fileID: 7883442205621358791, guid: a0f3e4da1fe5c034f81bfd484a135050, type: 3}
+  - {fileID: 8326015162321353507, guid: 6ffa1b3b3366fc3429b859dcae1a380b, type: 3}
+  matchEndReturnDelay: 8
+--- !u!114 &2582134519372866746
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1bd6104c4108391449ba582f5951a42b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Multiplayer.ZoneManager
+  ShowTopMostFoldoutHeaderGroup: 1
+  initialCenter: {x: 110, y: 0, z: 110}
+  initialRadius: 110
+  phases:
+  - waitSeconds: 45
+    shrinkSeconds: 30
+    targetRadius: 80
+    damagePerSecond: 2
+  - waitSeconds: 35
+    shrinkSeconds: 25
+    targetRadius: 52
+    damagePerSecond: 5
+  - waitSeconds: 25
+    shrinkSeconds: 20
+    targetRadius: 28
+    damagePerSecond: 10
+  - waitSeconds: 20
+    shrinkSeconds: 18
+    targetRadius: 12
+    damagePerSecond: 18
+  - waitSeconds: 15
+    shrinkSeconds: 15
+    targetRadius: 4
+    damagePerSecond: 30
+--- !u!114 &534901305253200405
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d11bd66d8ccbbe84db97c3ce7e2ba197, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Multiplayer.LootManager
+  ShowTopMostFoldoutHeaderGroup: 1
+  lootTable:
+  - {fileID: 11400000, guid: ed1284aa600a341438e74de5d635f6be, type: 2}
+  - {fileID: 11400000, guid: 24532c04925648d408e0f177f379759f, type: 2}
+  - {fileID: 11400000, guid: b540db654a58e6a4c9cd4a6216109905, type: 2}
+  - {fileID: 11400000, guid: d550fabca9c70c0458c099219326950d, type: 2}
+  - {fileID: 11400000, guid: 0e4c4fe3f5a9c324da8904b535ae3448, type: 2}
+  - {fileID: 11400000, guid: 854a9b80115767a49817d1694ccfcd40, type: 2}
+  - {fileID: 11400000, guid: c616ed7021db9874eb8256af962f98f1, type: 2}
+  - {fileID: 11400000, guid: 30975e2052c076941b8571b1cdb4f2ca, type: 2}
+  - {fileID: 11400000, guid: c5cf4fdf10fd92743905c9141224d28f, type: 2}
+  defaultLootPrefab: {fileID: 3597755004346400866, guid: 31c789cdf01569c4da4f20ca95edb3c6, type: 3}
+  explicitSpawnPoints: []

@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using SixArena.Core;
+using SixArena.Settings;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace SixArena.Multiplayer
+{
+    /// <summary>
+    /// Persistent high-level application coordinator for scene routing, match configuration,
+    /// and player selection state across MainMenu, Lobby, and Battlefield.
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class GameManager : MonoBehaviour
+    {
+        public static readonly string[] CharacterNames =
+        {
+            "SciFiSoldier", "Cyborg", "Ninja", "Samurai", "ManBase",
+            "WomanBase", "CasualMan", "Pirate", "Astronaut", "Soldier"
+        };
+
+        public static readonly string[] CharacterDisplayNames =
+        {
+            "VECTOR", "KAIRO", "HAYATO", "KENSHIN", "CARLO",
+            "SARA", "ALOK", "CORSAIR", "ANDY", "VIKRAM"
+        };
+
+        public static readonly string[] CharacterTitles =
+        {
+            "Exo Assaulter", "Cyber Vanguard", "Shadow Assassin", "Blade Ronin", "Spec-Ops Merc",
+            "Recon Scout", "Street Beat Tactician", "Island Raider", "Orbital Ranger", "Tactical Commando"
+        };
+
+        [SerializeField] private MatchConfig activeConfig = default;
+        [SerializeField] private PlayerNetworkController[] registeredCharacterPrefabs;
+        [SerializeField] private NetworkObject matchSystemsPrefab;
+
+        public static GameManager Instance { get; private set; }
+        public MatchConfig ActiveConfig => activeConfig;
+        public PlayerNetworkController[] RegisteredCharacterPrefabs => registeredCharacterPrefabs;
+        public byte SelectedCharacterIndex => (byte)Mathf.Clamp(PlayerProfileService.Settings.selectedCharacterIndex, 0, CharacterNames.Length - 1);
+        public WeaponId SelectedPrimaryWeapon => PlayerProfileService.Settings.selectedPrimaryWeaponId;
+        public WeaponId SelectedSecondaryWeapon => PlayerProfileService.Settings.selectedSecondaryWeaponId;
+
+        public event Action<MatchPhase> PhaseChanged;
+        public MatchPhase CurrentPhase { get; private set; } = MatchPhase.Lobby;
+
+        private void Awake()
+        {
+            if (Instance != null && Instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            Instance = this;
+            DontDestroyOnLoad(gameObject);
+
+            if (string.IsNullOrEmpty(activeConfig.serverName))
+                activeConfig = MatchConfig.CreateDefault();
+
+            PlayerProfileService.ApplyRuntimeSettings(PlayerProfileService.Settings);
+            SceneManager.sceneLoaded += OnUnitySceneLoaded;
+        }
+
+        private void OnDestroy()
+        {
+            SceneManager.sceneLoaded -= OnUnitySceneLoaded;
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.SceneManager != null)
+                NetworkManager.Singleton.SceneManager.OnLoadEventCompleted -= OnNetworkBattlefieldLoaded;
+        }
+
+        private void OnUnitySceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.SceneManager != null)
+            {
+                NetworkManager.Singleton.SceneManager.OnLoadEventCompleted -= OnNetworkBattlefieldLoaded;
+                NetworkManager.Singleton.SceneManager.OnLoadEventCompleted += OnNetworkBattlefieldLoaded;
+            }
+        }
+
+        private void OnNetworkBattlefieldLoaded(
+            string sceneName,
+            LoadSceneMode mode,
+            List<ulong> clientsCompleted,
+            List<ulong> clientsTimedOut)
+        {
+            if (sceneName != GameConstants.SceneBattlefield)
+                return;
+
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && MatchManager.Instance == null && matchSystemsPrefab != null)
+            {
+                NetworkObject spawned = Instantiate(matchSystemsPrefab);
+                spawned.Spawn(true);
+            }
+        }
+
+        public void SetSelectedCharacter(int index)
+        {
+            PlayerUserSettings settings = PlayerProfileService.Settings;
+            settings.selectedCharacterIndex = Mathf.Clamp(index, 0, CharacterNames.Length - 1);
+            PlayerProfileService.SaveSettings(settings);
+        }
+
+        public void SetSelectedPrimaryWeapon(WeaponId weaponId)
+        {
+            if (weaponId != WeaponId.AssaultRifle && weaponId != WeaponId.SniperRifle)
+                weaponId = WeaponId.AssaultRifle;
+            PlayerUserSettings settings = PlayerProfileService.Settings;
+            settings.selectedPrimaryWeaponId = weaponId;
+            PlayerProfileService.SaveSettings(settings);
+        }
+
+        public void SetSelectedSecondaryWeapon(WeaponId weaponId)
+        {
+            if (weaponId != WeaponId.SMG && weaponId != WeaponId.Shotgun)
+                weaponId = WeaponId.SMG;
+            PlayerUserSettings settings = PlayerProfileService.Settings;
+            settings.selectedSecondaryWeaponId = weaponId;
+            PlayerProfileService.SaveSettings(settings);
+        }
+
+        public static string GetCharacterDisplayName(int index)
+        {
+            int clamped = Mathf.Clamp(index, 0, CharacterDisplayNames.Length - 1);
+            return CharacterDisplayNames[clamped];
+        }
+
+        public static string GetCharacterTitle(int index)
+        {
+            int clamped = Mathf.Clamp(index, 0, CharacterTitles.Length - 1);
+            return CharacterTitles[clamped];
+        }
+
+        public static string GetWeaponDisplayName(WeaponId weaponId)
+        {
+            return weaponId switch
+            {
+                WeaponId.AssaultRifle => "AKM",
+                WeaponId.SniperRifle => "AWM",
+                WeaponId.SMG => "UMP45",
+                WeaponId.Shotgun => "M1887 Katta",
+                WeaponId.CombatKnife => "Combat Knife",
+                WeaponId.FragGrenade => "Frag Grenade",
+                _ => weaponId.ToString()
+            };
+        }
+
+        public void SetMatchPhase(MatchPhase phase)
+        {
+            if (CurrentPhase == phase)
+                return;
+            CurrentPhase = phase;
+            PhaseChanged?.Invoke(phase);
+        }
+
+        public void LoadSceneAuthoritative(string sceneName)
+        {
+            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.SceneManager != null)
+            {
+                NetworkManager.Singleton.SceneManager.OnLoadEventCompleted -= OnNetworkBattlefieldLoaded;
+                NetworkManager.Singleton.SceneManager.OnLoadEventCompleted += OnNetworkBattlefieldLoaded;
+                NetworkManager.Singleton.SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
+            }
+            else
+            {
+                SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
+            }
+        }
+
+        public void ReturnToLobby()
+        {
+            if (NetworkSessionManager.Instance != null)
+                NetworkSessionManager.Instance.ShutdownSession();
+
+            SetMatchPhase(MatchPhase.Lobby);
+            SceneManager.LoadScene(GameConstants.SceneMainMenu, LoadSceneMode.Single);
+        }
+    }
+}

@@ -8,8 +8,11 @@ namespace SixArena.Editor
     [InitializeOnLoad]
     internal static class BattlefieldPlayModeBootstrap
     {
+        internal const string SelectedCharacterPrefKey = "SixArena_SelectedRealisticCharacter";
         private const string BattlefieldScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
-        private const string PlayerPrefabPath = "Assets/6Arena/Prefabs/Characters/TacticalSoldier.prefab";
+        private const string RealisticPrefabRoot = "Assets/6Arena/Prefabs/Characters/Realistic";
+        private const string DefaultRealisticId = "SciFiSoldier";
+        private const string FallbackPlayerPrefabPath = "Assets/6Arena/Prefabs/Characters/TacticalSoldier.prefab";
         private const string SpawnPointName = "Spawn_SW_OpenValley";
         private const string PreviewCameraName = "BattlefieldPreviewCamera";
 
@@ -59,6 +62,9 @@ namespace SixArena.Editor
             Camera previewCamera = previewObject.GetComponent<Camera>();
             if (previewCamera != null)
                 previewCamera.enabled = false;
+            AudioListener previewListener = previewObject.GetComponent<AudioListener>();
+            if (previewListener != null)
+                previewListener.enabled = false;
             previewObject.tag = "Untagged";
         }
 
@@ -71,10 +77,10 @@ namespace SixArena.Editor
                 return;
             }
 
-            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PlayerPrefabPath);
+            GameObject prefab = ResolvePlayerPrefab(out string resolvedPath);
             if (prefab == null)
             {
-                Debug.LogError($"[6Arena] Cannot spawn Battlefield player: prefab not found at {PlayerPrefabPath}.");
+                Debug.LogError($"[6Arena] Cannot spawn Battlefield player: prefab not found at {resolvedPath}.");
                 return;
             }
 
@@ -82,7 +88,7 @@ namespace SixArena.Editor
             ThirdPersonCameraController prefabCameraController = prefab.GetComponent<ThirdPersonCameraController>();
             if (prefabOwnership == null || prefabCameraController == null || prefabCameraController.PlayerCamera == null)
             {
-                Debug.LogError("[6Arena] TacticalSoldier prefab is missing its ownership or gameplay camera setup.");
+                Debug.LogError($"[6Arena] Player prefab '{prefab.name}' is missing its ownership or gameplay camera setup.");
                 return;
             }
 
@@ -94,7 +100,27 @@ namespace SixArena.Editor
             cameraController.PlayerCamera.gameObject.tag = "MainCamera";
             player.GetComponent<CharacterOwnership>().SetOwnership(0, true);
 
-            Debug.Log($"[6Arena] Spawned locally owned TacticalSoldier at {spawnPosition:F2}.");
+            Debug.Log($"[6Arena] Spawned locally owned '{prefab.name}' at {spawnPosition:F2}.");
+        }
+
+        private static GameObject ResolvePlayerPrefab(out string resolvedPath)
+        {
+            string selectedId = EditorPrefs.GetString(SelectedCharacterPrefKey, DefaultRealisticId);
+            if (!string.IsNullOrWhiteSpace(selectedId))
+            {
+                resolvedPath = $"{RealisticPrefabRoot}/{selectedId}.prefab";
+                GameObject selected = AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath);
+                if (selected != null)
+                    return selected;
+            }
+
+            resolvedPath = $"{RealisticPrefabRoot}/{DefaultRealisticId}.prefab";
+            GameObject defaultRealistic = AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath);
+            if (defaultRealistic != null)
+                return defaultRealistic;
+
+            resolvedPath = FallbackPlayerPrefabPath;
+            return AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath);
         }
     }
 }

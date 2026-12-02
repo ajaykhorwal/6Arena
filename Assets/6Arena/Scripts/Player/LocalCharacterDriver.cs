@@ -1,4 +1,5 @@
 using SixArena.Movement;
+using SixArena.Combat;
 using UnityEngine;
 
 namespace SixArena.Player

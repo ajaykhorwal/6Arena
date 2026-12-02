@@ -251,18 +251,6 @@ namespace SixArena.Editor
 
         private static void ConfigureTimeManager()
         {
-            UnityEngine.Object[] timeAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/TimeManager.asset");
-            if (timeAssets != null && timeAssets.Length > 0)
-            {
-                SerializedObject timeSo = new SerializedObject(timeAssets[0]);
-                SerializedProperty fixedTimestep = timeSo.FindProperty("Fixed Timestep");
-                if (fixedTimestep != null)
-                {
-                    fixedTimestep.floatValue = 1f / GameConstants.ServerSimulationTickRate;
-                    timeSo.ApplyModifiedPropertiesWithoutUndo();
-                    EditorUtility.SetDirty(timeAssets[0]);
-                }
-            }
             Time.fixedDeltaTime = 1f / GameConstants.ServerSimulationTickRate;
         }
 

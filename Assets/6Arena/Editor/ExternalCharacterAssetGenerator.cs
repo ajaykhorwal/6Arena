@@ -657,10 +657,10 @@ namespace SixArena.Editor
                     GameObject existingPlayer = null;
                     foreach (GameObject root in existingTestScene.GetRootGameObjects())
                     {
-                        CharacterOwnership ownership = root.GetComponentInChildren<CharacterOwnership>(true);
-                        if (ownership != null && ownership.IsLocallyOwned)
+                        CharacterOwnership existingOwnership = root.GetComponentInChildren<CharacterOwnership>(true);
+                        if (existingOwnership != null && existingOwnership.IsLocallyOwned)
                         {
-                            existingPlayer = ownership.gameObject;
+                            existingPlayer = existingOwnership.gameObject;
                             break;
                         }
                     }

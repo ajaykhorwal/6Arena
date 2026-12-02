@@ -1,5 +1,8 @@
 using SixArena.Player;
+using SixArena.Multiplayer;
+using SixArena.UI;
 using UnityEditor;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -37,6 +40,7 @@ namespace SixArena.Editor
                 return;
 
             DisablePreviewCamera();
+            EnsureBattlefieldRuntimeServices();
 
             foreach (CharacterOwnership ownership in Object.FindObjectsByType<CharacterOwnership>(FindObjectsSortMode.None))
             {
@@ -48,6 +52,22 @@ namespace SixArena.Editor
             }
 
             SpawnLocalPlayer();
+        }
+
+        private static void EnsureBattlefieldRuntimeServices()
+        {
+            GameObject serviceRoot = GameObject.Find("BattlefieldRuntimeServices");
+            if (serviceRoot == null)
+                serviceRoot = new GameObject("BattlefieldRuntimeServices");
+
+            NetworkManager networkManager = NetworkManager.Singleton;
+            bool offlinePlayMode = networkManager == null || !networkManager.IsListening;
+            if (offlinePlayMode && Object.FindFirstObjectByType<ZoneManager>() == null)
+                serviceRoot.AddComponent<ZoneManager>();
+            if (Object.FindFirstObjectByType<SafeZoneVisualizer>() == null)
+                serviceRoot.AddComponent<SafeZoneVisualizer>();
+            if (Object.FindFirstObjectByType<BattleRoyaleHudController>() == null)
+                serviceRoot.AddComponent<BattleRoyaleHudController>();
         }
 
         private static void DisablePreviewCamera()

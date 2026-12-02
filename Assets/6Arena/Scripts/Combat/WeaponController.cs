@@ -33,6 +33,8 @@ namespace SixArena.Combat
         [Header("References & FX")]
         [SerializeField] private ThirdPersonCameraController cameraController;
         [SerializeField] private CharacterMotor motor;
+        private CharacterHealth characterHealth;
+        private CharacterOwnership characterOwnership;
         [SerializeField] private Transform muzzle;
         [SerializeField] private Transform tpsWeaponMount;
         [SerializeField] private Transform fpsWeaponAnchor;
@@ -98,6 +100,8 @@ namespace SixArena.Combat
                 cameraController = GetComponent<ThirdPersonCameraController>();
             if (motor == null)
                 motor = GetComponent<CharacterMotor>();
+            characterHealth = GetComponent<CharacterHealth>();
+            characterOwnership = GetComponent<CharacterOwnership>();
 
             InitializeLoadout();
         }
@@ -245,7 +249,7 @@ namespace SixArena.Combat
 
         public void Simulate(CharacterCommand command)
         {
-            if (!enabled)
+            if (!enabled || (characterHealth != null && characterHealth.IsDead))
                 return;
 
             if (command.PrimaryWeaponPressed) SelectSlot(WeaponSlot.Primary);
@@ -550,7 +554,10 @@ namespace SixArena.Combat
             CharacterHealth health = hitbox != null ? hitbox.OwnerHealth : bestHit.collider.GetComponentInParent<CharacterHealth>();
             if (health != null && health.gameObject != gameObject)
             {
-                hitTarget = health.ApplyDamage(dmg);
+                ulong attackerClientId = characterOwnership != null
+                    ? characterOwnership.OwnerClientId
+                    : ulong.MaxValue;
+                hitTarget = health.ApplyDamage(dmg, stats.armorPenetrationRatio, attackerClientId);
                 killed = hitTarget && health.IsDead;
             }
 
@@ -590,6 +597,9 @@ namespace SixArena.Combat
             }
 
             Vector3 origin = transform.position + Vector3.up * 1.25f + transform.forward * 0.4f;
+            ulong attackerClientId = characterOwnership != null
+                ? characterOwnership.OwnerClientId
+                : ulong.MaxValue;
             int count = Physics.OverlapSphereNonAlloc(origin, stats.meleeRangeMeters, meleeBuffer, hitMask, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < count; i++)
             {
@@ -603,7 +613,7 @@ namespace SixArena.Combat
                     continue;
 
                 CharacterHealth ch = col.GetComponentInParent<CharacterHealth>();
-                if (ch != null && ch.ApplyDamage(stats.baseDamage))
+                if (ch != null && ch.ApplyDamage(stats.baseDamage, stats.armorPenetrationRatio, attackerClientId))
                 {
                     HitConfirmed?.Invoke(HitZone.Body, stats.baseDamage, ch.IsDead);
                     break;

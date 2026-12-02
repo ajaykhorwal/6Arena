@@ -231,6 +231,12 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 51fbd068b8e53dd46b0b4ab3c33fa848, type: 3}
       insertIndex: -1
       addedObject: {fileID: 956462046617957428}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 51fbd068b8e53dd46b0b4ab3c33fa848, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 6635247069308221161}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 51fbd068b8e53dd46b0b4ab3c33fa848, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 7420595125508401164}
   m_SourcePrefab: {fileID: 100100000, guid: 51fbd068b8e53dd46b0b4ab3c33fa848, type: 3}
 --- !u!4 &1257547771441144301 stripped
 Transform:
@@ -384,6 +390,54 @@ MonoBehaviour:
   cameraController: {fileID: 2120451868760622508}
   animationDriver: {fileID: 6683047287212597437}
   health: {fileID: 339720356001689538}
+--- !u!114 &6635247069308221161
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1889371805549149015}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 865e0279b5b50b54fb713f11d8bae92d, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Combat.WeaponController
+  weaponData: {fileID: 0}
+  defaultPrimaryWeapon: {fileID: 11400000, guid: 8db74ce0b7bfaf74089f0a7fcc414aff, type: 2}
+  defaultSecondaryWeapon: {fileID: 11400000, guid: b40ad3eb82c56d6439aff16f8ad6a1a6, type: 2}
+  defaultMeleeWeapon: {fileID: 11400000, guid: bc2c06b4a81547441bfda221f0aecd4d, type: 2}
+  defaultThrowableWeapon: {fileID: 11400000, guid: 1916b1e476fd4b040bcab426c997ba40, type: 2}
+  cameraController: {fileID: 2120451868760622508}
+  motor: {fileID: 2100436419391164252}
+  muzzle: {fileID: 0}
+  tpsWeaponMount: {fileID: 0}
+  fpsWeaponAnchor: {fileID: 0}
+  muzzleFlash: {fileID: 0}
+  impactEffect: {fileID: 0}
+  audioSource: {fileID: 0}
+  fireClip: {fileID: 0}
+  reloadClip: {fileID: 0}
+  emptyClip: {fileID: 0}
+  grenadePrefab: {fileID: 0}
+  hitMask:
+    serializedVersion: 2
+    m_Bits: 4294967295
+--- !u!114 &7420595125508401164
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1889371805549149015}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0fda664db4254857b2e21b218235fa90, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Player.CharacterRespawnController
+  respawnDelaySeconds: 5
+  health: {fileID: 339720356001689538}
+  motor: {fileID: 2100436419391164252}
+  weaponController: {fileID: 6635247069308221161}
 --- !u!95 &5157635175045708695 stripped
 Animator:
   m_CorrespondingSourceObject: {fileID: 5866666021909216657, guid: 51fbd068b8e53dd46b0b4ab3c33fa848, type: 3}

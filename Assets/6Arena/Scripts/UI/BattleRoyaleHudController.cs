@@ -218,6 +218,37 @@ namespace SixArena.UI
                 GUI.Label(new Rect(20f, 20f, 220f, 24f), $"{modeLabel} | {FormatCompass(localCamera.Yaw)}");
             }
 
+            float statusY = Screen.height - 128f;
+            if (localHealth != null)
+            {
+                GUI.Label(new Rect(20f, statusY, 240f, 22f), $"HP {localHealth.CurrentHealth:0}/{localHealth.MaximumHealth:0}   ARMOR {localHealth.CurrentArmor:0}/{localHealth.MaximumArmor:0}");
+                statusY += 22f;
+            }
+            if (localWeapon != null)
+            {
+                string weaponName = localWeapon.ActiveStats != null ? localWeapon.ActiveStats.displayName : "Weapon";
+                GUI.Label(new Rect(20f, statusY, 280f, 22f), $"{weaponName}   {localWeapon.MagazineAmmo}/{localWeapon.ReserveAmmo}");
+                statusY += 22f;
+            }
+            if (ZoneManager.Instance != null)
+            {
+                ZoneManager zone = ZoneManager.Instance;
+                string zoneState = zone.NetIsShrinking.Value ? "SHRINKING" : "NEXT SHRINK";
+                GUI.Label(new Rect(20f, statusY, 260f, 22f), $"ZONE {zone.NetPhaseIndex.Value + 1} - {zoneState} {zone.NetPhaseTimer.Value:0}s");
+                statusY += 22f;
+
+                if (localHealth != null)
+                {
+                    float outsideDistance = zone.GetDistanceOutsideSafeZone(localHealth.transform.position);
+                    if (outsideDistance > 0f)
+                    {
+                        GUI.color = new Color(0.35f, 0.7f, 1f);
+                        GUI.Label(new Rect(20f, statusY, 260f, 22f), $"OUTSIDE SAFE ZONE - {outsideDistance:0}m");
+                        GUI.color = Color.white;
+                    }
+                }
+            }
+
             if (localInteraction != null && !string.IsNullOrEmpty(localInteraction.CurrentPrompt))
                 GUI.Box(new Rect(cx - 110f, cy + 45f, 220f, 28f), localInteraction.CurrentPrompt);
 

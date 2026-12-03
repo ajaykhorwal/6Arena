@@ -58,6 +58,11 @@ namespace SixArena.Settings
         public WeaponId selectedSecondaryWeaponId = WeaponId.SMG;
         public bool defaultFirstPerson = false;
 
+        // Multiplayer LAN Preferences
+        public string lastServerIp = "127.0.0.1";
+        public int lastServerPort = GameConstants.DefaultGamePort;
+        public bool useWebSockets = true;
+
         /// <summary>
         /// Clamps settings values to safe runtime ranges after loading from disk.
         /// </summary>
@@ -91,6 +96,14 @@ namespace SixArena.Settings
             {
                 playerName = playerName.Substring(0, 20);
             }
+
+            if (string.IsNullOrWhiteSpace(lastServerIp))
+                lastServerIp = "127.0.0.1";
+            else
+                lastServerIp = lastServerIp.Trim();
+
+            if (lastServerPort <= 0 || lastServerPort > 65535)
+                lastServerPort = GameConstants.DefaultGamePort;
         }
     }
 }

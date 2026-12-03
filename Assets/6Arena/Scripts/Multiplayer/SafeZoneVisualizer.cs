@@ -1,15 +1,16 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace SixArena.Multiplayer
 {
     /// <summary>
-    /// Renders a visible 3D shrinking blue boundary cylinder synced to ZoneManager.
+    /// Renders a visible semi-transparent 3D shrinking electric blue boundary cylinder synced to ZoneManager.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class SafeZoneVisualizer : MonoBehaviour
     {
         [SerializeField] private float wallHeight = 140f;
-        [SerializeField] private Color zoneColor = new Color(0.15f, 0.55f, 1f, 0.22f);
+        [SerializeField] private Color zoneColor = new Color(0.12f, 0.56f, 1f, 0.20f);
 
         private Transform ringTransform;
 
@@ -30,9 +31,25 @@ namespace SixArena.Multiplayer
                 {
                     Material mat = new Material(shader);
                     mat.color = zoneColor;
+                    if (mat.HasProperty("_BaseColor"))
+                        mat.SetColor("_BaseColor", zoneColor);
+                    if (mat.HasProperty("_Surface"))
+                        mat.SetFloat("_Surface", 1f);
+                    if (mat.HasProperty("_Blend"))
+                        mat.SetFloat("_Blend", 0f);
+                    if (mat.HasProperty("_SrcBlend"))
+                        mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                    if (mat.HasProperty("_DstBlend"))
+                        mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                    if (mat.HasProperty("_ZWrite"))
+                        mat.SetInt("_ZWrite", 0);
+                    if (mat.HasProperty("_Cull"))
+                        mat.SetInt("_Cull", (int)CullMode.Off);
+                    mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    mat.renderQueue = (int)RenderQueue.Transparent;
                     rend.sharedMaterial = mat;
                 }
-                rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                rend.shadowCastingMode = ShadowCastingMode.Off;
                 rend.receiveShadows = false;
             }
 
@@ -42,14 +59,14 @@ namespace SixArena.Multiplayer
 
         private void LateUpdate()
         {
-            if (ringTransform == null || ZoneManager.Instance == null)
+            if (ringTransform == null || ZoneManager.Instance == null || !ZoneManager.Instance.IsZoneActive)
                 return;
 
             if (!ringTransform.gameObject.activeSelf)
                 ringTransform.gameObject.SetActive(true);
 
-            Vector3 c = ZoneManager.Instance.NetCurrentCenter.Value;
-            float r = Mathf.Max(1f, ZoneManager.Instance.NetCurrentRadius.Value);
+            Vector3 c = ZoneManager.Instance.CurrentCenter;
+            float r = Mathf.Max(1f, ZoneManager.Instance.CurrentRadius);
             ringTransform.position = new Vector3(c.x, wallHeight * 0.5f, c.z);
             ringTransform.localScale = new Vector3(r * 2f, wallHeight * 0.5f, r * 2f);
         }

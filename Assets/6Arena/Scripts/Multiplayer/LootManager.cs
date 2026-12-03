@@ -25,6 +25,25 @@ namespace SixArena.Multiplayer
             Instance = this;
         }
 
+        public int GetLootIndex(LootItemSO item)
+        {
+            if (item == null || lootTable == null)
+                return -1;
+            for (int i = 0; i < lootTable.Length; i++)
+            {
+                if (lootTable[i] == item)
+                    return i;
+            }
+            return -1;
+        }
+
+        public LootItemSO GetLootByIndex(int index)
+        {
+            if (lootTable == null || index < 0 || index >= lootTable.Length)
+                return null;
+            return lootTable[index];
+        }
+
         public void SpawnMatchLootServer()
         {
             if (NetworkManager.Singleton != null && !NetworkManager.Singleton.IsServer)
@@ -40,10 +59,12 @@ namespace SixArena.Multiplayer
                 LootItemSO chosen = PickWeightedLoot();
                 if (chosen == null) continue;
 
+                int lootIdx = GetLootIndex(chosen);
                 WorldLootPickup pickup = Instantiate(defaultLootPrefab, point.position + Vector3.up * 0.25f, Quaternion.identity);
-                pickup.Configure(chosen, chosen.defaultQuantity);
+                pickup.Configure(chosen, chosen.defaultQuantity, lootIdx);
                 if (pickup.NetworkObject != null && NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer)
                     pickup.NetworkObject.Spawn(true);
+                pickup.SyncNetworkMetadataServer(lootIdx, chosen.defaultQuantity);
                 activePickups.Add(pickup);
             }
         }

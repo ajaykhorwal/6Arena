@@ -415,6 +415,8 @@ namespace SixArena.Editor
             };
 
             AnimatorStateMachine machine = controller.layers[0].stateMachine;
+            while (machine.anyStateTransitions.Length > 0)
+                machine.RemoveAnyStateTransition(machine.anyStateTransitions[0]);
             while (machine.states.Length > 0)
             {
                 ChildAnimatorState child = machine.states[0];
@@ -439,15 +441,45 @@ namespace SixArena.Editor
 
             machine.defaultState = states["Idle"];
 
-            AddThresholdTransition(machine, states["Walk"], "Speed", AnimatorConditionMode.Greater, 0.05f);
-            AddThresholdTransition(machine, states["Run"], "Speed", AnimatorConditionMode.Greater, 0.35f);
-            AddThresholdTransition(machine, states["Sprint"], "IsSprinting", AnimatorConditionMode.If);
+            AddThresholdTransition(machine, states["Walk"], "Speed", AnimatorConditionMode.Greater, 0.05f, requireGrounded: true);
+            AddThresholdTransition(machine, states["Run"], "Speed", AnimatorConditionMode.Greater, 0.35f, requireGrounded: true);
+            AddThresholdTransition(machine, states["Sprint"], "IsSprinting", AnimatorConditionMode.If, requireGrounded: true);
             AddThresholdTransition(machine, states["Crouch"], "IsCrouching", AnimatorConditionMode.If);
             AddThresholdTransition(machine, states["CrouchWalk"], "IsCrouching", AnimatorConditionMode.If);
             AddThresholdTransition(machine, states["Slide"], "IsSliding", AnimatorConditionMode.If);
             AddThresholdTransition(machine, states["Aim"], "IsAiming", AnimatorConditionMode.If);
-            AddThresholdTransition(machine, states["Fall"], "IsGrounded", AnimatorConditionMode.IfNot);
-            AddThresholdTransition(machine, states["Jump"], "VerticalVelocity", AnimatorConditionMode.Greater, 0.1f);
+
+            AnimatorStateTransition anyToJump = machine.AddAnyStateTransition(states["Jump"]);
+            anyToJump.hasExitTime = false;
+            anyToJump.duration = 0.06f;
+            anyToJump.canTransitionToSelf = false;
+            anyToJump.AddCondition(AnimatorConditionMode.IfNot, 0f, "IsGrounded");
+            anyToJump.AddCondition(AnimatorConditionMode.Greater, 0.25f, "VerticalVelocity");
+            anyToJump.AddCondition(AnimatorConditionMode.IfNot, 0f, "IsDead");
+
+            AnimatorStateTransition anyToFall = machine.AddAnyStateTransition(states["Fall"]);
+            anyToFall.hasExitTime = false;
+            anyToFall.duration = 0.10f;
+            anyToFall.canTransitionToSelf = false;
+            anyToFall.AddCondition(AnimatorConditionMode.IfNot, 0f, "IsGrounded");
+            anyToFall.AddCondition(AnimatorConditionMode.Less, -1.2f, "VerticalVelocity");
+            anyToFall.AddCondition(AnimatorConditionMode.IfNot, 0f, "IsDead");
+
+            AddAirExitToGround(states["Jump"], states["Land"], states["Idle"], states["Run"]);
+            AddAirExitToGround(states["Fall"], states["Land"], states["Idle"], states["Run"]);
+
+            AnimatorStateTransition landToIdle = states["Land"].AddTransition(states["Idle"]);
+            landToIdle.hasExitTime = false;
+            landToIdle.duration = 0.08f;
+            landToIdle.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+            landToIdle.AddCondition(AnimatorConditionMode.Less, 0.08f, "Speed");
+
+            AnimatorStateTransition landToRun = states["Land"].AddTransition(states["Run"]);
+            landToRun.hasExitTime = false;
+            landToRun.duration = 0.08f;
+            landToRun.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+            landToRun.AddCondition(AnimatorConditionMode.Greater, 0.08f, "Speed");
+
             AddThresholdTransition(machine, states["Death"], "IsDead", AnimatorConditionMode.If);
 
             AddIdleTransition(machine, states["Idle"]);
@@ -562,13 +594,40 @@ namespace SixArena.Editor
             AnimatorState target,
             string parameter,
             AnimatorConditionMode mode,
-            float threshold = 0f)
+            float threshold = 0f,
+            bool requireGrounded = false)
         {
             AnimatorStateTransition transition = machine.AddAnyStateTransition(target);
             transition.hasExitTime = false;
             transition.duration = 0.12f;
             transition.canTransitionToSelf = false;
             transition.AddCondition(mode, threshold, parameter);
+            if (requireGrounded)
+                transition.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+        }
+
+        private static void AddAirExitToGround(
+            AnimatorState airState,
+            AnimatorState landState,
+            AnimatorState idleState,
+            AnimatorState runState)
+        {
+            AnimatorStateTransition toLand = airState.AddTransition(landState);
+            toLand.hasExitTime = false;
+            toLand.duration = 0.06f;
+            toLand.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+
+            AnimatorStateTransition toIdle = airState.AddTransition(idleState);
+            toIdle.hasExitTime = false;
+            toIdle.duration = 0.08f;
+            toIdle.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+            toIdle.AddCondition(AnimatorConditionMode.Less, 0.08f, "Speed");
+
+            AnimatorStateTransition toRun = airState.AddTransition(runState);
+            toRun.hasExitTime = false;
+            toRun.duration = 0.08f;
+            toRun.AddCondition(AnimatorConditionMode.If, 0f, "IsGrounded");
+            toRun.AddCondition(AnimatorConditionMode.Greater, 0.08f, "Speed");
         }
 
         private static void AddIdleTransition(AnimatorStateMachine machine, AnimatorState idle)

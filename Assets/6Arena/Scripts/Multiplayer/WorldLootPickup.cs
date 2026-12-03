@@ -6,7 +6,8 @@ using UnityEngine;
 namespace SixArena.Multiplayer
 {
     /// <summary>
-    /// Ground loot or supply crate item that prevents duplicate collection via server authority.
+    /// Ground loot or supply crate item that replicates its item definition to all clients
+    /// and prevents duplicate collection via server authority.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class WorldLootPickup : NetworkBehaviour
@@ -18,19 +19,54 @@ namespace SixArena.Multiplayer
         public readonly NetworkVariable<bool> NetCollected = new NetworkVariable<bool>(
             false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
-        public LootItemSO LootItem => lootItem;
-        public int Quantity => quantity;
+        public readonly NetworkVariable<int> NetLootIndex = new NetworkVariable<int>(
+            -1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
-        public void Configure(LootItemSO item, int amount)
+        public readonly NetworkVariable<int> NetQuantity = new NetworkVariable<int>(
+            1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+        public LootItemSO LootItem => ResolveLootItem();
+        public int Quantity => IsSpawned ? Mathf.Max(1, NetQuantity.Value) : quantity;
+
+        public void Configure(LootItemSO item, int amount, int lootIndex = -1)
         {
             lootItem = item;
             quantity = Mathf.Max(1, amount);
+            if (IsServer)
+            {
+                NetLootIndex.Value = lootIndex >= 0 ? lootIndex : (LootManager.Instance != null ? LootManager.Instance.GetLootIndex(item) : -1);
+                NetQuantity.Value = quantity;
+            }
+        }
+
+        public void SyncNetworkMetadataServer(int lootIndex, int amount)
+        {
+            if (!IsServer)
+                return;
+            NetLootIndex.Value = lootIndex;
+            NetQuantity.Value = Mathf.Max(1, amount);
+        }
+
+        public override void OnNetworkSpawn()
+        {
+            base.OnNetworkSpawn();
+            ResolveLootItem();
+        }
+
+        private LootItemSO ResolveLootItem()
+        {
+            if (lootItem != null)
+                return lootItem;
+            if (IsSpawned && NetLootIndex.Value >= 0 && LootManager.Instance != null)
+                lootItem = LootManager.Instance.GetLootByIndex(NetLootIndex.Value);
+            return lootItem;
         }
 
         [Rpc(SendTo.Server)]
         public void RequestCollectRpc(NetworkObjectReference collectorRef)
         {
-            if (NetCollected.Value || lootItem == null)
+            LootItemSO item = ResolveLootItem();
+            if (NetCollected.Value || item == null)
                 return;
 
             if (!collectorRef.TryGet(out NetworkObject collectorObj))
@@ -43,7 +79,7 @@ namespace SixArena.Multiplayer
             if (inv == null)
                 return;
 
-            if (!inv.TryAddItemServer(lootItem, quantity))
+            if (!inv.TryAddItemServer(item, Quantity))
                 return;
 
             NetCollected.Value = true;

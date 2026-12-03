@@ -167,5 +167,8 @@ Packages/packages-lock.json linguist-generated
 # Spine export file for Unity
 *.skel.bytes            lfs
 
-# Exceptions for .asset files such as lightning pre-baking
-LightingData.asset     binary
+# Exceptions for binary Unity scenes & assets saved under ForceBinary / Mixed mode
+LightingData.asset                                 binary
+Assets/6Arena/Scenes/Battlefield/Battlefield.unity binary
+Assets/6Arena/Scenes/Training/CharacterTest.unity  binary
+Assets/6Arena/Art/Terrain/BattlefieldTerrainData.asset binary

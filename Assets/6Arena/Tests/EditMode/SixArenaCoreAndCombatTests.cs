@@ -1,6 +1,8 @@
 using NUnit.Framework;
 using SixArena.Combat;
 using SixArena.Core;
+using SixArena.Movement;
+using SixArena.Multiplayer;
 using SixArena.Player;
 using SixArena.Settings;
 using UnityEngine;
@@ -181,6 +183,97 @@ namespace SixArena.Tests.EditMode
             Object.DestroyImmediate(ak47);
             Object.DestroyImmediate(ump);
             Object.DestroyImmediate(go);
+        }
+
+        [Test]
+        public void CharacterHealth_AutoRegenConfig_And_DamageDelayReset_Work()
+        {
+            var go = new GameObject("TestRegenHealth");
+            CharacterHealth health = go.AddComponent<CharacterHealth>();
+            health.Respawn();
+
+            Assert.AreEqual(4.0f, health.AutoRegenDelaySeconds, 0.01f);
+            Assert.GreaterOrEqual(health.AutoRegenRatePerSecond, 5.0f);
+            Assert.LessOrEqual(health.AutoRegenRatePerSecond, 7.0f);
+
+            Assert.IsTrue(health.ApplyDamage(30f, 1.0f, 10, new Vector3(10f, 0f, 5f), HitZone.Body));
+            Assert.AreEqual(70f, health.CurrentHealth, 0.01f);
+            Assert.AreEqual(0f, health.TimeSinceLastDamage, 0.001f);
+            Assert.IsFalse(health.IsAutoHealing);
+            Assert.IsTrue(health.HasLastDamageOrigin);
+
+            Object.DestroyImmediate(go);
+        }
+
+        [Test]
+        public void CharacterMotor_CrouchAndProneAreDisabled()
+        {
+            var go = new GameObject("TestMotorStance");
+            go.AddComponent<CharacterController>();
+            CharacterMotor motor = go.AddComponent<CharacterMotor>();
+            var settings = ScriptableObject.CreateInstance<CharacterMovementSettings>();
+            typeof(CharacterMotor)
+                .GetField("settings", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                ?.SetValue(motor, settings);
+
+            var cmd = new CharacterCommand
+            {
+                CrouchPressed = true,
+                CrouchHeld = true,
+                PronePressed = true
+            };
+            motor.Simulate(cmd, 0f, 0.02f);
+
+            Assert.IsFalse(motor.IsCrouched);
+            Assert.IsFalse(motor.IsProne);
+            Assert.AreEqual(CharacterStance.Standing, motor.Stance);
+
+            Object.DestroyImmediate(settings);
+            Object.DestroyImmediate(go);
+        }
+
+        [Test]
+        public void NetworkSessionManager_TryParseAddressAndPort_ParsesLanInputs()
+        {
+            Assert.IsTrue(NetworkSessionManager.TryParseAddressAndPort("192.168.1.42", 7777, out string ip1, out ushort port1));
+            Assert.AreEqual("192.168.1.42", ip1);
+            Assert.AreEqual(7777, port1);
+
+            Assert.IsTrue(NetworkSessionManager.TryParseAddressAndPort("ws://192.168.1.50:8888/6arena", 7777, out string ip2, out ushort port2));
+            Assert.AreEqual("192.168.1.50", ip2);
+            Assert.AreEqual(8888, port2);
+
+            Assert.IsTrue(NetworkSessionManager.TryParseAddressAndPort("localhost", 7777, out string ip3, out ushort port3));
+            Assert.AreEqual("127.0.0.1", ip3);
+            Assert.AreEqual(7777, port3);
+
+            Assert.AreEqual(60, GameConstants.ServerSimulationTickRate);
+            Assert.AreEqual(60, GameConstants.ServerSnapshotSendRate);
+            Assert.AreEqual("/6arena", GameConstants.WebSocketPath);
+        }
+
+        [Test]
+        public void LobbyPlayerState_NameAndLoadoutRoundTrip_Works()
+        {
+            var state = new LobbyPlayerState
+            {
+                ClientId = 3,
+                CharacterIndex = 4,
+                PrimaryWeaponId = (byte)WeaponId.SniperRifle,
+                SecondaryWeaponId = (byte)WeaponId.Shotgun,
+                IsReady = true
+            };
+            state.PlayerName = "LanFighter_03";
+
+            Assert.AreEqual("LanFighter_03", state.PlayerName);
+            Assert.AreEqual(4, state.CharacterIndex);
+            Assert.IsTrue(state.IsReady);
+
+            var settings = new PlayerUserSettings { lastServerIp = "  192.168.0.105  ", lastServerPort = 99999 };
+            settings.Validate();
+            Assert.AreEqual("192.168.0.105", settings.lastServerIp);
+            Assert.AreEqual(GameConstants.DefaultGamePort, settings.lastServerPort);
+            Assert.IsTrue(settings.useWebSockets);
         }
     }
 }

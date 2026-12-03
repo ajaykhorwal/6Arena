@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text;
 using SixArena.Combat;
 using SixArena.Core;
@@ -61,11 +62,22 @@ namespace SixArena.UI
         [SerializeField] private Button kattaButton;
 
         [Header("Lobby UI")]
+        [SerializeField] private Text lobbyHeroCardLabel;
         [SerializeField] private Text lobbyLoadoutBanner;
         [SerializeField] private Text lobbyPlayersLabel;
         [SerializeField] private Text lobbyStatusLabel;
+        [SerializeField] private Text lanInfoBannerLabel;
         [SerializeField] private Text readyButtonLabel;
         [SerializeField] private Image readyButtonBackground;
+        [SerializeField] private Button leaveRoomButton;
+        [SerializeField] private Text leaveRoomButtonLabel;
+        [SerializeField] private Button startMatchButton;
+        [SerializeField] private Text startMatchButtonLabel;
+        [SerializeField] private Dropdown hostedGamesDropdown;
+        [SerializeField] private Button joinSelectedHostButton;
+        [SerializeField] private Button refreshHostsButton;
+        [SerializeField] private Button discoveredServerButton;
+        [SerializeField] private Text discoveredServerButtonLabel;
         [SerializeField] private Text matchHistoryLabel;
         [SerializeField] private InputField joinIpInput;
         [SerializeField] private InputField playerNameInput;
@@ -74,6 +86,10 @@ namespace SixArena.UI
         private MenuPreviewPoseRig activePreviewPoseRig;
         private GameObject activeWeaponPreview;
         private int inspectedWeaponIndex;
+        private float nextLanBannerRefreshTime;
+        private string selectedDiscoveredEndpoint = string.Empty;
+        private bool suppressDropdownCallback;
+        private bool preserveStatusMessage;
 
         private static readonly string[] CharacterBios =
         {
@@ -85,9 +101,29 @@ namespace SixArena.UI
             "Precision recon scout tuned for sniper positioning & fast rotations.",
             "Resilient street tactician adapted for survival & squad support.",
             "Fearless coastal island raider mastering close-range shotguns.",
-            "High-altitude sealed ranger built for harsh outer-zone holds.",
-            "Balanced frontline operative built for mid-range rifle firefights."
+            "High-altitude sealed ranger built for harsh outer-zone holds."
         };
+
+        private void Awake()
+        {
+            ApplyModernUiFont();
+        }
+
+        private void ApplyModernUiFont()
+        {
+            Font runtimeFont = Font.CreateDynamicFontFromOSFont(
+                new[] { "Bahnschrift", "Segoe UI Semibold", "Arial Black", "Trebuchet MS", "Arial" },
+                24);
+            if (runtimeFont == null)
+                return;
+
+            foreach (Text txt in GetComponentsInChildren<Text>(true))
+            {
+                txt.font = runtimeFont;
+                if (txt.fontSize >= 18)
+                    txt.fontStyle = FontStyle.Bold;
+            }
+        }
 
         private void Start()
         {
@@ -104,12 +140,23 @@ namespace SixArena.UI
             if (playerNameInput != null)
                 playerNameInput.text = PlayerProfileService.Settings.playerName;
 
+            if (joinIpInput != null)
+                joinIpInput.text = string.IsNullOrWhiteSpace(PlayerProfileService.Settings.lastServerIp)
+                    ? "127.0.0.1"
+                    : PlayerProfileService.Settings.lastServerIp;
+
             if (LobbyManager.Instance != null)
             {
                 LobbyManager.Instance.LobbyUpdated += RefreshLobbyUi;
                 LobbyManager.Instance.StatusMessageChanged += SetStatus;
+                LobbyManager.Instance.DiscoveredServersChanged += RefreshLanBannerAndDiscovery;
                 LobbyManager.Instance.StartLanDiscoveryListener();
             }
+
+            if (hostedGamesDropdown != null)
+                hostedGamesDropdown.onValueChanged.AddListener(OnHostedGameSelected);
+
+            RefreshLanBannerAndDiscovery();
         }
 
         private void Update()
@@ -121,7 +168,13 @@ namespace SixArena.UI
                 weaponShowcasePivot.Rotate(Vector3.up, 28f * Time.deltaTime, Space.World);
 
             if (LobbyManager.Instance != null && LobbyManager.Instance.CountdownActive.Value && lobbyStatusLabel != null)
-                lobbyStatusLabel.text = $"ALL 6 PLAYERS READY! DROPPING INTO BATTLEFIELD IN {LobbyManager.Instance.CountdownRemaining.Value:0.0}s...";
+                lobbyStatusLabel.text = $"ALL {LobbyManager.Instance.Players.Count} PLAYERS READY! DROPPING INTO BATTLEFIELD IN {LobbyManager.Instance.CountdownRemaining.Value:0.0}s...";
+
+            if (lobbyPanel != null && lobbyPanel.activeInHierarchy && Time.unscaledTime >= nextLanBannerRefreshTime)
+            {
+                nextLanBannerRefreshTime = Time.unscaledTime + 0.5f;
+                RefreshLanBannerAndDiscovery();
+            }
         }
 
         private void OnDestroy()
@@ -130,7 +183,10 @@ namespace SixArena.UI
             {
                 LobbyManager.Instance.LobbyUpdated -= RefreshLobbyUi;
                 LobbyManager.Instance.StatusMessageChanged -= SetStatus;
+                LobbyManager.Instance.DiscoveredServersChanged -= RefreshLanBannerAndDiscovery;
             }
+            if (hostedGamesDropdown != null)
+                hostedGamesDropdown.onValueChanged.RemoveListener(OnHostedGameSelected);
         }
 
         public void OnGoToCharacterSelect() => ShowScreen(MainMenuScreen.CharacterSelect);
@@ -273,12 +329,14 @@ namespace SixArena.UI
 
         public void OnCreateRoomClicked()
         {
+            preserveStatusMessage = false;
             OnSaveProfileName();
             LobbyManager.Instance?.CreateRoom(GameConstants.DefaultGamePort);
         }
 
         public void OnJoinRoomClicked()
         {
+            preserveStatusMessage = false;
             OnSaveProfileName();
             string ip = joinIpInput != null && !string.IsNullOrWhiteSpace(joinIpInput.text)
                 ? joinIpInput.text.Trim()
@@ -289,11 +347,99 @@ namespace SixArena.UI
         public void OnQuickMatchClicked()
         {
             OnSaveProfileName();
+            if (LobbyManager.Instance != null && LobbyManager.Instance.DiscoveredLanServers.Count > 0 && joinIpInput != null)
+                joinIpInput.text = LobbyManager.Instance.DiscoveredLanServers[0].IpAddress;
             LobbyManager.Instance?.QuickMatch();
+        }
+
+        public void OnJoinDiscoveredLanClicked()
+        {
+            OnJoinSelectedHostClicked();
+        }
+
+        public void OnRefreshHostsClicked()
+        {
+            LobbyManager.Instance?.RefreshLanDiscovery();
+            RefreshLanBannerAndDiscovery();
+        }
+
+        public void OnHostedGameSelected(int index)
+        {
+            if (suppressDropdownCallback || LobbyManager.Instance == null)
+                return;
+
+            var servers = LobbyManager.Instance.DiscoveredLanServers;
+            if (index < 0 || index >= servers.Count)
+                return;
+
+            DiscoveredLanServer srv = servers[index];
+            selectedDiscoveredEndpoint = srv.Endpoint;
+            if (joinIpInput != null)
+                joinIpInput.text = srv.Port == GameConstants.DefaultGamePort ? srv.IpAddress : srv.Endpoint;
+        }
+
+        public void OnJoinSelectedHostClicked()
+        {
+            preserveStatusMessage = false;
+            OnSaveProfileName();
+            if (LobbyManager.Instance == null)
+                return;
+
+            var servers = LobbyManager.Instance.DiscoveredLanServers;
+            if (servers.Count > 0 && hostedGamesDropdown != null && hostedGamesDropdown.value >= 0 && hostedGamesDropdown.value < servers.Count)
+            {
+                DiscoveredLanServer srv = servers[hostedGamesDropdown.value];
+                selectedDiscoveredEndpoint = srv.Endpoint;
+                if (joinIpInput != null)
+                    joinIpInput.text = srv.Port == GameConstants.DefaultGamePort ? srv.IpAddress : srv.Endpoint;
+                LobbyManager.Instance.JoinRoom(srv.IpAddress, srv.Port);
+                return;
+            }
+
+            if (servers.Count > 0)
+            {
+                DiscoveredLanServer srv = servers[0];
+                if (joinIpInput != null)
+                    joinIpInput.text = srv.Port == GameConstants.DefaultGamePort ? srv.IpAddress : srv.Endpoint;
+                LobbyManager.Instance.JoinRoom(srv.IpAddress, srv.Port);
+                return;
+            }
+
+            OnJoinRoomClicked();
+        }
+
+        public void OnLeaveRoomClicked()
+        {
+            if (LobbyManager.Instance == null)
+                return;
+
+            if (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.IsServer)
+                LobbyManager.Instance.CloseServer();
+            else
+                LobbyManager.Instance.LeaveRoom();
         }
 
         public void OnToggleReadyClicked() => LobbyManager.Instance?.ToggleReady();
         public void OnStartMatchClicked() => LobbyManager.Instance?.HostStartMatch();
+
+        public void OnTrainingClicked()
+        {
+            OnSaveProfileName();
+            PlayerUserSettings s = PlayerProfileService.Settings;
+#if UNITY_EDITOR
+            int idx = Mathf.Clamp(s.selectedCharacterIndex, 0, GameManager.CharacterNames.Length - 1);
+            UnityEditor.EditorPrefs.SetString("SixArena_SelectedRealisticCharacter", GameManager.CharacterNames[idx]);
+#endif
+            if (GameManager.Instance != null)
+            {
+                GameManager.Instance.StartTrainingBattlefield();
+            }
+            else
+            {
+                NetworkSessionManager.Instance?.ShutdownSession();
+                UnityEngine.SceneManagement.SceneManager.LoadScene(GameConstants.SceneBattlefield, UnityEngine.SceneManagement.LoadSceneMode.Single);
+            }
+        }
 
         public void ShowScreen(MainMenuScreen screen)
         {
@@ -323,7 +469,7 @@ namespace SixArena.UI
             string fighterTitle = GameManager.GetCharacterTitle(idx);
 
             if (selectedCharacterLabel != null)
-                selectedCharacterLabel.text = $"{fighterName}  •  {fighterTitle.ToUpperInvariant()}   [{idx + 1} / 10]";
+                selectedCharacterLabel.text = $"{fighterName}  •  {fighterTitle.ToUpperInvariant()}   [{idx + 1} / {GameManager.CharacterNames.Length}]";
             if (characterRoleLabel != null && idx < CharacterBios.Length)
                 characterRoleLabel.text = CharacterBios[idx];
 
@@ -334,7 +480,7 @@ namespace SixArena.UI
                     if (characterButtons[i] == null) continue;
                     Image img = characterButtons[i].GetComponent<Image>();
                     if (img != null)
-                        img.color = (i == idx) ? new Color(0.92f, 0.62f, 0.12f, 1f) : new Color(0.11f, 0.16f, 0.24f, 0.92f);
+                        img.color = (i == idx) ? new Color(0.11f, 0.68f, 0.92f, 1f) : new Color(0.07f, 0.10f, 0.19f, 0.94f);
                 }
             }
 
@@ -482,7 +628,7 @@ namespace SixArena.UI
             {
                 Image eqImg = equipWeaponButton.GetComponent<Image>();
                 if (eqImg != null)
-                    eqImg.color = isEquipped ? new Color(0.14f, 0.56f, 0.30f, 1f) : new Color(0.90f, 0.58f, 0.12f, 1f);
+                    eqImg.color = isEquipped ? new Color(0.10f, 0.66f, 0.88f, 1f) : new Color(0.45f, 0.18f, 0.82f, 1f);
             }
 
             SpawnWeaponShowcase(inspectedStats);
@@ -516,13 +662,13 @@ namespace SixArena.UI
                 return;
 
             if (equipped && viewing)
-                img.color = new Color(0.16f, 0.62f, 0.34f, 1f);
+                img.color = new Color(0.10f, 0.72f, 0.94f, 1f);
             else if (equipped)
-                img.color = new Color(0.12f, 0.44f, 0.25f, 0.96f);
+                img.color = new Color(0.08f, 0.48f, 0.68f, 0.96f);
             else if (viewing)
-                img.color = new Color(0.88f, 0.56f, 0.12f, 1f);
+                img.color = new Color(0.48f, 0.20f, 0.84f, 1f);
             else
-                img.color = new Color(0.12f, 0.17f, 0.25f, 0.92f);
+                img.color = new Color(0.07f, 0.10f, 0.19f, 0.94f);
         }
 
         private void RefreshLobbyUi()
@@ -532,22 +678,38 @@ namespace SixArena.UI
             string pName = GameManager.GetWeaponDisplayName(s.selectedPrimaryWeaponId);
             string sName = GameManager.GetWeaponDisplayName(s.selectedSecondaryWeaponId);
 
+            if (lobbyHeroCardLabel != null)
+                lobbyHeroCardLabel.text = $"{fighter}   •   {pName}  +  {sName}";
+
             if (lobbyLoadoutBanner != null)
-                lobbyLoadoutBanner.text = $"YOUR SQUAD SETUP ->  {fighter}   |   [1] {pName}  +  [2] {sName}";
+                lobbyLoadoutBanner.text = $"ACTIVE SETUP  ->  {fighter}   |   [1] {pName}   +   [2] {sName}";
 
             if (lobbyPlayersLabel == null)
                 return;
 
             LobbyManager lobby = LobbyManager.Instance;
+            bool isHostOrServer = NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.IsServer;
+            bool sessionActive = NetworkSessionManager.Instance != null &&
+                (NetworkSessionManager.Instance.IsRunning || NetworkSessionManager.Instance.IsConnecting);
+            if (leaveRoomButton != null)
+                leaveRoomButton.interactable = sessionActive;
+            if (leaveRoomButtonLabel != null)
+                leaveRoomButtonLabel.text = isHostOrServer ? "CLOSE SERVER" : (sessionActive ? "LEAVE ROOM" : "CLOSE / LEAVE");
+
             if (lobby == null || !lobby.IsSpawned || lobby.Players == null)
             {
                 lobbyPlayersLabel.text =
-                    "1. [Click HOST 6P ROOM or JOIN ROOM (IP) to enter 6-Player Match Lobby]\n" +
+                    "1. [Click HOST 6P ROOM (PC 1) or enter Host IP & click JOIN ROOM (PCs 2-6)]\n" +
                     "2. [Empty Slot — Waiting for player...]\n3. [Empty Slot — Waiting for player...]\n" +
                     "4. [Empty Slot — Waiting for player...]\n5. [Empty Slot — Waiting for player...]\n6. [Empty Slot — Waiting for player...]";
                 UpdateReadyButtonVisual(false);
-                if (lobbyStatusLabel != null)
-                    lobbyStatusLabel.text = "Host (Player 1) or Join IP (Players 2-6). Game starts strictly when all 6/6 click READY.";
+                if (startMatchButton != null)
+                    startMatchButton.interactable = false;
+                if (startMatchButtonLabel != null)
+                    startMatchButtonLabel.text = "START MATCH (HOST)";
+                if (lobbyStatusLabel != null && !sessionActive && !preserveStatusMessage)
+                    lobbyStatusLabel.text = "Host (PC 1) or select a Hosted Game / enter IP (PCs 2-6).";
+                RefreshLanBannerAndDiscovery();
                 return;
             }
 
@@ -564,8 +726,9 @@ namespace SixArena.UI
                     string charName = GameManager.GetCharacterDisplayName(p.CharacterIndex);
                     string g1 = GameManager.GetWeaponDisplayName((WeaponId)p.PrimaryWeaponId);
                     string g2 = GameManager.GetWeaponDisplayName((WeaponId)p.SecondaryWeaponId);
+                    string roleTag = i == 0 ? " [HOST]" : string.Empty;
                     string state = p.IsReady ? "READY" : "NOT READY";
-                    sb.AppendLine($"{i + 1}. {p.PlayerName}  |  {charName}  |  {g1} + {g2}  |  [{state}]");
+                    sb.AppendLine($"{i + 1}. {p.PlayerName}{roleTag}  |  {charName}  |  {g1} + {g2}  |  [{state}]");
 
                     if (NetworkManager.Singleton != null && p.ClientId == NetworkManager.Singleton.LocalClientId)
                         localReady = p.IsReady;
@@ -579,12 +742,120 @@ namespace SixArena.UI
             lobbyPlayersLabel.text = sb.ToString();
             UpdateReadyButtonVisual(localReady);
 
+            int readyCount = lobby.GetReadyCount();
+            bool canStart = lobby.CanLocalPlayerStartMatch();
+            if (startMatchButton != null)
+                startMatchButton.interactable = canStart;
+            if (startMatchButtonLabel != null)
+                startMatchButtonLabel.text = count >= required
+                    ? $"START MATCH ({readyCount}/{required})"
+                    : $"START MATCH ({count}/{required} JOINED)";
+
             if (lobbyStatusLabel != null && !lobby.CountdownActive.Value)
             {
-                int readyCount = lobby.GetReadyCount();
                 lobbyStatusLabel.text = count < required
-                    ? $"WAITING FOR PLAYERS: {count}/{required} Joined  |  {readyCount}/{required} Ready (Starts strictly at 6/6)"
+                    ? $"CONNECTED: {count}/{required}  |  {readyCount}/{count} READY (Auto-starts at 6/6, or Host can Start at 2+)"
                     : $"LOBBY FULL (6/6) — {readyCount}/{required} READY (Click READY to deploy!)";
+            }
+
+            RefreshLanBannerAndDiscovery();
+        }
+
+        private void RefreshLanBannerAndDiscovery()
+        {
+            NetworkSessionManager net = NetworkSessionManager.Instance;
+            string localIp = NetworkSessionManager.GetBestLanIPv4Address();
+
+            if (lanInfoBannerLabel != null)
+            {
+                if (net != null && net.IsServer)
+                {
+                    string proto = net.UsingWebSockets ? "WS" : "UDP";
+                    lanInfoBannerLabel.text = $"HOSTING {proto} 60Hz  |  SERVER IP FOR PCs 2-6:  {localIp}:{net.CurrentPort}";
+                }
+                else if (net != null && net.IsConnectedClient)
+                {
+                    string proto = net.UsingWebSockets ? "WS" : "UDP";
+                    ulong ping = net.GetLocalRttMs();
+                    lanInfoBannerLabel.text = $"CONNECTED ({proto} 60Hz) -> {net.CurrentServerAddress}:{net.CurrentPort}  |  PING: {ping}ms";
+                }
+                else if (net != null && net.IsConnecting)
+                {
+                    lanInfoBannerLabel.text = $"CONNECTING VIA WEBSOCKET TO {net.CurrentServerAddress}:{net.CurrentPort}...";
+                }
+                else
+                {
+                    lanInfoBannerLabel.text = $"THIS PC LAN IP: {localIp}:{GameConstants.DefaultGamePort}  |  WEBSOCKET 60Hz READY";
+                }
+            }
+
+            RefreshHostedGamesDropdown();
+
+            if (discoveredServerButton != null && discoveredServerButtonLabel != null)
+            {
+                LobbyManager lobby = LobbyManager.Instance;
+                bool isConnected = net != null && (net.IsRunning || net.IsConnecting);
+                if (!isConnected && lobby != null && lobby.DiscoveredLanServers.Count > 0 && hostedGamesDropdown == null)
+                {
+                    DiscoveredLanServer srv = lobby.DiscoveredLanServers[0];
+                    discoveredServerButton.gameObject.SetActive(true);
+                    string proto = srv.UseWebSockets ? "WS" : "UDP";
+                    discoveredServerButtonLabel.text = $"LAN ROOM FOUND: {srv.ServerName} ({srv.Endpoint}) [{srv.CurrentPlayers}/{srv.MaxPlayers} {proto}] — CLICK TO JOIN";
+                }
+                else
+                {
+                    discoveredServerButton.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private void RefreshHostedGamesDropdown()
+        {
+            if (hostedGamesDropdown == null)
+                return;
+
+            LobbyManager lobby = LobbyManager.Instance;
+            NetworkSessionManager net = NetworkSessionManager.Instance;
+            bool isConnected = net != null && (net.IsRunning || net.IsConnecting);
+            var servers = lobby != null ? lobby.DiscoveredLanServers : null;
+
+            suppressDropdownCallback = true;
+            try
+            {
+                var options = new List<Dropdown.OptionData>();
+                int selectedIdx = 0;
+
+                if (servers == null || servers.Count == 0)
+                {
+                    options.Add(new Dropdown.OptionData("No hosted games found on LAN (Click REFRESH or HOST 6P)"));
+                    hostedGamesDropdown.options = options;
+                    hostedGamesDropdown.value = 0;
+                    hostedGamesDropdown.RefreshShownValue();
+                    if (joinSelectedHostButton != null)
+                        joinSelectedHostButton.interactable = false;
+                    return;
+                }
+
+                for (int i = 0; i < servers.Count; i++)
+                {
+                    DiscoveredLanServer srv = servers[i];
+                    string proto = srv.UseWebSockets ? "WS" : "UDP";
+                    options.Add(new Dropdown.OptionData($"{i + 1}. {srv.ServerName}  ({srv.Endpoint})  [{srv.CurrentPlayers}/{srv.MaxPlayers} {proto}]"));
+                    if (!string.IsNullOrEmpty(selectedDiscoveredEndpoint) && srv.Endpoint == selectedDiscoveredEndpoint)
+                        selectedIdx = i;
+                }
+
+                hostedGamesDropdown.options = options;
+                hostedGamesDropdown.value = selectedIdx;
+                hostedGamesDropdown.RefreshShownValue();
+                selectedDiscoveredEndpoint = servers[selectedIdx].Endpoint;
+
+                if (joinSelectedHostButton != null)
+                    joinSelectedHostButton.interactable = !isConnected;
+            }
+            finally
+            {
+                suppressDropdownCallback = false;
             }
         }
 
@@ -593,7 +864,7 @@ namespace SixArena.UI
             if (readyButtonLabel != null)
                 readyButtonLabel.text = isReady ? "READY! (CLICK TO CANCEL)" : "CLICK READY";
             if (readyButtonBackground != null)
-                readyButtonBackground.color = isReady ? new Color(0.14f, 0.58f, 0.28f, 1f) : new Color(0.90f, 0.52f, 0.10f, 1f);
+                readyButtonBackground.color = isReady ? new Color(0.10f, 0.68f, 0.88f, 1f) : new Color(0.48f, 0.18f, 0.86f, 1f);
         }
 
         private void RefreshMatchHistoryUi()
@@ -644,6 +915,7 @@ namespace SixArena.UI
 
         private void SetStatus(string msg)
         {
+            preserveStatusMessage = !string.IsNullOrEmpty(msg);
             if (lobbyStatusLabel != null)
                 lobbyStatusLabel.text = msg;
         }

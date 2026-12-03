@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SixArena.Multiplayer;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -6,26 +7,33 @@ using UnityEngine.InputSystem;
 namespace SixArena.Player
 {
     /// <summary>
-    /// Activates when the local player is eliminated, allowing smooth third-person spectating
-    /// of remaining alive players (Left Click / Space to cycle targets).
+    /// Activates when the local player (including the Host) is eliminated while other players
+    /// remain alive, allowing smooth third-person spectating of all active players
+    /// (Left Click / Space to cycle targets).
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class SpectatorController : MonoBehaviour
     {
         [SerializeField] private CharacterHealth health;
+        [SerializeField] private CharacterOwnership ownership;
         [SerializeField] private ThirdPersonCameraController cameraController;
         [SerializeField] private float followDistance = 4.6f;
         [SerializeField] private float followHeight = 1.65f;
 
-        private readonly List<Transform> aliveTargets = new List<Transform>();
+        private readonly List<PlayerNetworkController> aliveNetworkTargets = new List<PlayerNetworkController>();
+        private readonly List<Transform> aliveFallbackTargets = new List<Transform>();
         private int targetIndex;
         private float yaw;
         private float pitch = 15f;
         private bool spectating;
 
+        public bool IsSpectating => spectating;
+        public string CurrentTargetName { get; private set; } = string.Empty;
+
         private void Awake()
         {
             if (health == null) health = GetComponent<CharacterHealth>();
+            if (ownership == null) ownership = GetComponent<CharacterOwnership>();
             if (cameraController == null) cameraController = GetComponent<ThirdPersonCameraController>();
         }
 
@@ -49,16 +57,20 @@ namespace SixArena.Player
 
         private void BeginSpectating()
         {
+            if (ownership != null && !ownership.IsLocallyOwned)
+                return;
             if (cameraController == null || cameraController.PlayerCamera == null || !cameraController.PlayerCamera.enabled)
                 return;
 
             spectating = true;
+            yaw = cameraController.Yaw;
             RefreshTargets();
         }
 
         private void StopSpectating()
         {
             spectating = false;
+            CurrentTargetName = string.Empty;
         }
 
         private void LateUpdate()
@@ -66,7 +78,7 @@ namespace SixArena.Player
             if (!spectating || cameraController == null || cameraController.PlayerCamera == null)
                 return;
 
-            if (Mouse.current != null)
+            if (Cursor.lockState == CursorLockMode.Locked && Mouse.current != null)
             {
                 Vector2 delta = Mouse.current.delta.ReadValue();
                 yaw += delta.x * 0.14f;
@@ -78,48 +90,105 @@ namespace SixArena.Player
             if (Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
                 CycleNextTarget();
 
-            if (aliveTargets.Count == 0 || targetIndex >= aliveTargets.Count || aliveTargets[targetIndex] == null)
-            {
-                RefreshTargets();
-                if (aliveTargets.Count == 0)
-                    return;
-            }
+            Transform target = ResolveCurrentTargetTransform();
+            if (target == null)
+                return;
 
-            Transform target = aliveTargets[targetIndex];
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
             Vector3 focus = target.position + Vector3.up * followHeight;
-            cameraController.PlayerCamera.transform.SetPositionAndRotation(focus - rot * Vector3.forward * followDistance, rot);
+            Vector3 desiredCamPos = focus - rot * Vector3.forward * followDistance;
+
+            if (Physics.Linecast(focus, desiredCamPos, out RaycastHit hit, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (hit.transform != target && !hit.transform.IsChildOf(target))
+                    desiredCamPos = hit.point + rot * Vector3.forward * 0.25f;
+            }
+
+            cameraController.PlayerCamera.transform.SetPositionAndRotation(desiredCamPos, rot);
         }
 
         public void CycleNextTarget()
         {
             RefreshTargets();
-            if (aliveTargets.Count == 0)
+            int count = aliveNetworkTargets.Count > 0 ? aliveNetworkTargets.Count : aliveFallbackTargets.Count;
+            if (count == 0)
+            {
+                CurrentTargetName = string.Empty;
                 return;
-            targetIndex = (targetIndex + 1) % aliveTargets.Count;
+            }
+            targetIndex = (targetIndex + 1) % count;
+            UpdateCurrentTargetName();
+        }
+
+        private Transform ResolveCurrentTargetTransform()
+        {
+            if (aliveNetworkTargets.Count > 0)
+            {
+                if (targetIndex >= aliveNetworkTargets.Count ||
+                    aliveNetworkTargets[targetIndex] == null ||
+                    aliveNetworkTargets[targetIndex].NetIsDead.Value)
+                {
+                    RefreshTargets();
+                }
+
+                if (aliveNetworkTargets.Count > 0)
+                {
+                    targetIndex = Mathf.Clamp(targetIndex, 0, aliveNetworkTargets.Count - 1);
+                    UpdateCurrentTargetName();
+                    return aliveNetworkTargets[targetIndex].transform;
+                }
+            }
+
+            RefreshTargets();
+            if (aliveNetworkTargets.Count > 0)
+            {
+                targetIndex = Mathf.Clamp(targetIndex, 0, aliveNetworkTargets.Count - 1);
+                UpdateCurrentTargetName();
+                return aliveNetworkTargets[targetIndex].transform;
+            }
+
+            if (aliveFallbackTargets.Count > 0)
+            {
+                targetIndex = Mathf.Clamp(targetIndex, 0, aliveFallbackTargets.Count - 1);
+                if (aliveFallbackTargets[targetIndex] != null)
+                    return aliveFallbackTargets[targetIndex];
+            }
+
+            return null;
+        }
+
+        private void UpdateCurrentTargetName()
+        {
+            if (aliveNetworkTargets.Count > 0 && targetIndex >= 0 && targetIndex < aliveNetworkTargets.Count && aliveNetworkTargets[targetIndex] != null)
+                CurrentTargetName = aliveNetworkTargets[targetIndex].NetPlayerName.Value.ToString();
+            else
+                CurrentTargetName = string.Empty;
         }
 
         private void RefreshTargets()
         {
-            aliveTargets.Clear();
-            if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsConnectedClient)
+            aliveNetworkTargets.Clear();
+            aliveFallbackTargets.Clear();
+
+            var players = PlayerNetworkController.ActivePlayers;
+            for (int i = 0; i < players.Count; i++)
             {
-                foreach (NetworkClient c in NetworkManager.Singleton.ConnectedClientsList)
-                {
-                    if (c.PlayerObject == null) continue;
-                    CharacterHealth ch = c.PlayerObject.GetComponent<CharacterHealth>();
-                    if (ch != null && !ch.IsDead)
-                        aliveTargets.Add(c.PlayerObject.transform);
-                }
+                PlayerNetworkController p = players[i];
+                if (p == null || p.IsOwner || p.NetIsDead.Value)
+                    continue;
+                aliveNetworkTargets.Add(p);
             }
-            else
+
+            if (aliveNetworkTargets.Count == 0 && (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening))
             {
                 foreach (CharacterHealth ch in FindObjectsByType<CharacterHealth>(FindObjectsSortMode.None))
                 {
                     if (!ch.IsDead && ch != health)
-                        aliveTargets.Add(ch.transform);
+                        aliveFallbackTargets.Add(ch.transform);
                 }
             }
+
+            UpdateCurrentTargetName();
         }
     }
 }

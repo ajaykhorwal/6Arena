@@ -11,7 +11,9 @@ namespace SixArena.Multiplayer
 {
     /// <summary>
     /// Server-authoritative Free-For-All / Battle Royale match manager handling player spawning
-    /// across the 10 character prefabs, elimination placement, kill feed, winner detection, and match results.
+    /// across the 6 Battlefield spawn points, elimination placement, live kill feed with names,
+    /// disconnect handling, spectator continuation when the Host dies, winner detection, and
+    /// synchronized return to Lobby across all 6 PCs.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class MatchManager : NetworkBehaviour
@@ -22,14 +24,18 @@ namespace SixArena.Multiplayer
         private readonly List<ulong> eliminationOrder = new List<ulong>();
         private float matchStartTime;
         private bool matchEnded;
+        private bool matchStarted;
 
         public readonly NetworkVariable<int> NetAlivePlayers = new NetworkVariable<int>(0);
         public readonly NetworkVariable<int> NetTotalPlayers = new NetworkVariable<int>(0);
         public readonly NetworkVariable<bool> NetMatchOver = new NetworkVariable<bool>(false);
         public readonly NetworkVariable<ulong> NetWinnerClientId = new NetworkVariable<ulong>(ulong.MaxValue);
+        public readonly NetworkVariable<NetworkPlayerNameData> NetWinnerName = new NetworkVariable<NetworkPlayerNameData>(
+            new NetworkPlayerNameData("Winner"));
 
         public static MatchManager Instance { get; private set; }
         public event Action<string> KillFeedReceived;
+        public event Action<int, int, float> LocalEliminatedSpectating;
         public event Action<ulong, int, int, float> LocalMatchEnded;
 
         private void Awake()
@@ -43,8 +49,13 @@ namespace SixArena.Multiplayer
             if (IsServer)
             {
                 PlayerNetworkController.ServerKillConfirmed += OnServerKillConfirmed;
-                if (NetworkManager.SceneManager != null)
-                    NetworkManager.SceneManager.OnLoadEventCompleted += OnNetworkSceneLoaded;
+                ZoneManager.ServerZoneEliminated += OnServerZoneEliminated;
+                if (NetworkManager != null)
+                {
+                    NetworkManager.OnClientDisconnectCallback += OnServerClientDisconnected;
+                    if (NetworkManager.SceneManager != null)
+                        NetworkManager.SceneManager.OnLoadEventCompleted += OnNetworkSceneLoaded;
+                }
 
                 if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == GameConstants.SceneBattlefield)
                     BeginBattlefieldMatchServer();
@@ -56,9 +67,15 @@ namespace SixArena.Multiplayer
             if (IsServer)
             {
                 PlayerNetworkController.ServerKillConfirmed -= OnServerKillConfirmed;
-                if (NetworkManager != null && NetworkManager.SceneManager != null)
-                    NetworkManager.SceneManager.OnLoadEventCompleted -= OnNetworkSceneLoaded;
+                ZoneManager.ServerZoneEliminated -= OnServerZoneEliminated;
+                if (NetworkManager != null)
+                {
+                    NetworkManager.OnClientDisconnectCallback -= OnServerClientDisconnected;
+                    if (NetworkManager.SceneManager != null)
+                        NetworkManager.SceneManager.OnLoadEventCompleted -= OnNetworkSceneLoaded;
+                }
             }
+            CancelInvoke(nameof(ReturnAllToLobbyServer));
             base.OnNetworkDespawn();
         }
 
@@ -74,6 +91,9 @@ namespace SixArena.Multiplayer
 
         private void BeginBattlefieldMatchServer()
         {
+            if (matchStarted)
+                return;
+            matchStarted = true;
             matchStartTime = Time.time;
             matchEnded = false;
             eliminationOrder.Clear();
@@ -91,12 +111,22 @@ namespace SixArena.Multiplayer
                 return;
 
             GameObject[] spawns = GameObject.FindGameObjectsWithTag(GameConstants.TagSpawnPoint);
+            if (spawns != null && spawns.Length > 1)
+                Array.Sort(spawns, (a, b) => string.Compare(a.name, b.name, StringComparison.Ordinal));
+
             int spawnIdx = 0;
 
             foreach (NetworkClient client in NetworkManager.ConnectedClientsList)
             {
-                Vector3 pos = spawns.Length > 0 ? spawns[spawnIdx % spawns.Length].transform.position + Vector3.up * 0.25f : new Vector3(512f + spawnIdx * 4f, 20f, 512f);
-                Quaternion rot = spawns.Length > 0 ? spawns[spawnIdx % spawns.Length].transform.rotation : Quaternion.identity;
+                if (client.PlayerObject != null)
+                    continue;
+
+                Vector3 pos = (spawns != null && spawns.Length > 0)
+                    ? spawns[spawnIdx % spawns.Length].transform.position + Vector3.up * 0.25f
+                    : new Vector3(110f + spawnIdx * 5f, 15f, 110f);
+                Quaternion rot = (spawns != null && spawns.Length > 0)
+                    ? spawns[spawnIdx % spawns.Length].transform.rotation
+                    : Quaternion.identity;
                 spawnIdx++;
 
                 byte charIdx = 0;
@@ -145,27 +175,98 @@ namespace SixArena.Multiplayer
             if (!IsServer || matchEnded)
                 return;
 
+            string killerName = ResolvePlayerName(killerClientId);
+            string victimName = ResolvePlayerName(victimClientId);
+            string weaponName = GameManager.GetWeaponDisplayName(weaponId);
+
+            RegisterEliminationServer(victimClientId, $"{killerName} [{weaponName}] {victimName}");
+        }
+
+        private void OnServerZoneEliminated(ulong victimClientId)
+        {
+            if (!IsServer || matchEnded)
+                return;
+
+            string victimName = ResolvePlayerName(victimClientId);
+            RegisterEliminationServer(victimClientId, $"{victimName} [SAFE ZONE]");
+        }
+
+        private void OnServerClientDisconnected(ulong clientId)
+        {
+            if (!IsServer || !matchStarted || matchEnded)
+                return;
+
+            string name = ResolvePlayerName(clientId);
+            if (!eliminationOrder.Contains(clientId))
+                eliminationOrder.Add(clientId);
+            BroadcastKillFeedRpc($"{name} disconnected");
+            RefreshAliveCounts(excludingClientId: clientId);
+        }
+
+        private void RegisterEliminationServer(ulong victimClientId, string killFeedLine)
+        {
             if (!eliminationOrder.Contains(victimClientId))
                 eliminationOrder.Add(victimClientId);
 
-            int placement = Mathf.Max(1, NetTotalPlayers.Value - eliminationOrder.Count + 1);
-            BroadcastKillFeedRpc($"Player {killerClientId} eliminated Player {victimClientId} [{weaponId}]");
-            NotifyClientEliminatedRpc(placement, NetTotalPlayers.Value, Time.time - matchStartTime, RpcTarget.Single(victimClientId, RpcTargetUse.Temp));
+            int total = Mathf.Max(NetTotalPlayers.Value, NetworkManager != null ? NetworkManager.ConnectedClientsList.Count : 1);
+            int placement = Mathf.Max(1, total - eliminationOrder.Count + 1);
+            BroadcastKillFeedRpc(killFeedLine);
+
+            int aliveAfter = CountAlivePlayers(ulong.MaxValue);
+            // Only enter spectator notification if 2+ players are still fighting; otherwise RefreshAliveCounts crowns the winner
+            if (aliveAfter > 1 && NetworkManager != null && NetworkManager.ConnectedClients.ContainsKey(victimClientId))
+                NotifyClientEliminatedRpc(placement, total, Time.time - matchStartTime, RpcTarget.Single(victimClientId, RpcTargetUse.Temp));
+
             RefreshAliveCounts();
         }
 
-        private void RefreshAliveCounts()
+        private string ResolvePlayerName(ulong clientId)
+        {
+            if (NetworkManager != null && NetworkManager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) && client.PlayerObject != null)
+            {
+                PlayerNetworkController pnc = client.PlayerObject.GetComponent<PlayerNetworkController>();
+                if (pnc != null)
+                    return pnc.NetPlayerName.Value.ToString();
+            }
+            if (NetworkSessionManager.Instance != null &&
+                NetworkSessionManager.Instance.ActiveSessions.TryGetValue(clientId, out ConnectedPlayerSession session) &&
+                !string.IsNullOrWhiteSpace(session.playerName))
+            {
+                return session.playerName;
+            }
+            return $"Operator_{clientId}";
+        }
+
+        private int CountAlivePlayers(ulong excludingClientId)
+        {
+            if (NetworkManager == null)
+                return 0;
+
+            int alive = 0;
+            foreach (NetworkClient client in NetworkManager.ConnectedClientsList)
+            {
+                if (client.ClientId == excludingClientId || client.PlayerObject == null)
+                    continue;
+                CharacterHealth h = client.PlayerObject.GetComponent<CharacterHealth>();
+                if (h != null && !h.IsDead)
+                    alive++;
+            }
+            return alive;
+        }
+
+        private void RefreshAliveCounts(ulong excludingClientId = ulong.MaxValue)
         {
             if (!IsServer || NetworkManager == null)
                 return;
 
-            int total = NetworkManager.ConnectedClientsList.Count;
+            int total = Mathf.Max(NetTotalPlayers.Value, NetworkManager.ConnectedClientsList.Count);
             int alive = 0;
             ulong lastAliveId = ulong.MaxValue;
 
             foreach (NetworkClient client in NetworkManager.ConnectedClientsList)
             {
-                if (client.PlayerObject == null) continue;
+                if (client.ClientId == excludingClientId || client.PlayerObject == null)
+                    continue;
                 CharacterHealth h = client.PlayerObject.GetComponent<CharacterHealth>();
                 if (h != null && !h.IsDead)
                 {
@@ -182,9 +283,20 @@ namespace SixArena.Multiplayer
                 matchEnded = true;
                 NetMatchOver.Value = true;
                 NetWinnerClientId.Value = lastAliveId;
-                BroadcastMatchWinnerRpc(lastAliveId, total, Time.time - matchStartTime);
+                string winnerName = lastAliveId != ulong.MaxValue ? ResolvePlayerName(lastAliveId) : "Draw";
+                NetWinnerName.Value = new NetworkPlayerNameData(winnerName);
+                BroadcastMatchWinnerRpc(lastAliveId, winnerName, total, Time.time - matchStartTime);
                 Invoke(nameof(ReturnAllToLobbyServer), matchEndReturnDelay);
             }
+        }
+
+        public void HostForceCloseMatchServer()
+        {
+            if (!IsServer)
+                return;
+            CancelInvoke(nameof(ReturnAllToLobbyServer));
+            LobbyManager.BroadcastLanCloseStatic(NetworkSessionManager.Instance != null ? NetworkSessionManager.Instance.CurrentPort : GameConstants.DefaultGamePort);
+            ReturnAllToLobbyServer();
         }
 
         [Rpc(SendTo.ClientsAndHost)]
@@ -197,16 +309,26 @@ namespace SixArena.Multiplayer
         private void NotifyClientEliminatedRpc(int placement, int totalPlayers, float survivalSeconds, RpcParams rpcParams = default)
         {
             RecordLocalResult(placement, totalPlayers, survivalSeconds);
-            LocalMatchEnded?.Invoke(ulong.MaxValue, placement, totalPlayers, survivalSeconds);
+            LocalEliminatedSpectating?.Invoke(placement, totalPlayers, survivalSeconds);
         }
 
         [Rpc(SendTo.ClientsAndHost)]
-        private void BroadcastMatchWinnerRpc(ulong winnerClientId, int totalPlayers, float survivalSeconds)
+        private void BroadcastMatchWinnerRpc(ulong winnerClientId, string winnerName, int totalPlayers, float survivalSeconds)
         {
-            if (NetworkManager != null && NetworkManager.LocalClientId == winnerClientId)
+            bool isLocalWinner = NetworkManager != null && NetworkManager.LocalClientId == winnerClientId;
+            if (isLocalWinner)
                 RecordLocalResult(1, totalPlayers, survivalSeconds);
 
-            LocalMatchEnded?.Invoke(winnerClientId, NetworkManager != null && NetworkManager.LocalClientId == winnerClientId ? 1 : 2, totalPlayers, survivalSeconds);
+            LocalMatchEnded?.Invoke(winnerClientId, isLocalWinner ? 1 : 2, totalPlayers, survivalSeconds);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void ReturnAllToLobbyClientRpc()
+        {
+            if (IsServer && !IsHost)
+                return;
+
+            GameManager.Instance?.ReturnToLobby();
         }
 
         private void RecordLocalResult(int placement, int totalPlayers, float survivalSeconds)
@@ -237,7 +359,17 @@ namespace SixArena.Multiplayer
 
         private void ReturnAllToLobbyServer()
         {
-            GameManager.Instance?.ReturnToLobby();
+            if (!IsServer)
+                return;
+
+            ReturnAllToLobbyClientRpc();
+
+            if (!IsHost)
+            {
+                matchStarted = false;
+                GameManager.Instance?.SetMatchPhase(MatchPhase.Lobby);
+                GameManager.Instance?.LoadSceneAuthoritative(GameConstants.SceneMainMenu);
+            }
         }
     }
 }

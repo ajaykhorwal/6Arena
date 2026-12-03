@@ -12,11 +12,15 @@ namespace SixArena.Core
         public const ushort DefaultGamePort = 7777;
         public const ushort LanDiscoveryPort = 47777;
         public const string LanDiscoveryMagic = "6ARENA_LAN_V1";
+        public const string LanDiscoveryResponseMagic = "6ARENA_LAN_V2";
+        public const string LanDiscoveryProbeMagic = "6ARENA_LAN_PROBE_V1";
+        public const string LanDiscoveryCloseMagic = "6ARENA_LAN_CLOSE_V1";
+        public const string WebSocketPath = "/6arena";
         public const int MinPlayers = 6;
         public const int MaxPlayers = 6;
         public const int RequiredReadyPlayers = 6;
         public const int ServerSimulationTickRate = 60;
-        public const int ServerSnapshotSendRate = 30;
+        public const int ServerSnapshotSendRate = 60;
         public const float MaxLagCompensationSeconds = 0.25f;
         public const float HitboxHistoryWindowSeconds = 1.0f;
         public const float DisconnectTimeoutSeconds = 15.0f;

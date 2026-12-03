@@ -34,6 +34,7 @@ namespace SixArena.Movement
         private float traversalDuration;
         private float currentHeight;
         private float previousYaw;
+        private float fireFacingHoldTimer;
         private bool grounded;
         private bool crouched;
         private bool prone;
@@ -172,8 +173,15 @@ namespace SixArena.Movement
                 verticalVelocity = Mathf.Max(verticalVelocity + settings.Gravity * deltaTime, -settings.TerminalVelocity);
             }
 
+            if (command.FirePressed || command.FireHeld)
+                fireFacingHoldTimer = 0.35f;
+            else
+                fireFacingHoldTimer = Mathf.Max(0f, fireFacingHoldTimer - deltaTime);
+
+            bool faceFiringDirection = command.AimHeld || command.FirePressed || command.FireHeld || fireFacingHoldTimer > 0f;
+
             Vector3 facingDirection = Vector3.zero;
-            if (command.AimHeld || prone)
+            if (faceFiringDirection || prone)
                 facingDirection = forward;
             else if (wishDirection.sqrMagnitude > 0.01f)
                 facingDirection = wishDirection;
@@ -181,10 +189,13 @@ namespace SixArena.Movement
             if (facingDirection.sqrMagnitude > 0.01f)
             {
                 Quaternion targetRotation = Quaternion.LookRotation(facingDirection, Vector3.up);
+                float turnSpeed = faceFiringDirection
+                    ? Mathf.Max(settings.TurnSpeedDegrees * 2.5f, 1800f)
+                    : settings.TurnSpeedDegrees;
                 transform.rotation = Quaternion.RotateTowards(
                     transform.rotation,
                     targetRotation,
-                    settings.TurnSpeedDegrees * deltaTime);
+                    turnSpeed * deltaTime);
             }
 
             Vector3 move = horizontalVelocity + Vector3.up * verticalVelocity;
@@ -274,55 +285,19 @@ namespace SixArena.Movement
 
         private void UpdateStanceRequests(CharacterCommand command)
         {
-            if (command.PronePressed)
-            {
-                if (prone)
-                {
-                    if (CanReachHeight(settings.StandingHeight))
-                        prone = false;
-                }
-                else
-                {
-                    prone = true;
-                    crouched = false;
-                }
-            }
-            else if (prone && command.JumpPressed && CanReachHeight(settings.StandingHeight))
-            {
-                prone = false;
-            }
-            else if (prone && command.CrouchPressed && CanReachHeight(settings.CrouchingHeight))
-            {
-                prone = false;
-                crouched = true;
-            }
-            else if (!prone && command.SprintHeld && command.Move.y > 0.15f && !command.CrouchHeld && CanReachHeight(settings.StandingHeight))
-            {
-                crouched = false;
-            }
-            else if (!prone && command.CrouchPressed && !command.CrouchHeld)
-            {
-                if (!crouched)
-                    crouched = true;
-                else if (CanReachHeight(settings.StandingHeight))
-                    crouched = false;
-            }
+            // Crouch and Prone disabled: fighter stays upright in BGMI/Free Fire combat stance
+            crouched = false;
+            prone = false;
         }
 
         private void ApplyCapsuleHeight(CharacterCommand command, float deltaTime)
         {
-            bool wantsCrouch = !prone && (command.CrouchHeld || crouched || IsSliding);
-            float requestedHeight = prone
-                ? settings.ProneHeight
-                : (wantsCrouch ? settings.CrouchingHeight : settings.StandingHeight);
-
-            if (requestedHeight > currentHeight && !CanReachHeight(requestedHeight))
-                requestedHeight = currentHeight;
-
+            float requestedHeight = settings.StandingHeight;
             currentHeight = Mathf.MoveTowards(currentHeight, requestedHeight, settings.StanceChangeSpeed * deltaTime);
             characterController.height = currentHeight;
             characterController.center = Vector3.up * (currentHeight * 0.5f);
-            crouched = !prone && currentHeight < settings.StandingHeight - 0.05f;
+            crouched = false;
+            prone = false;
         }
 
         private bool TryStartVaultOrClimb(Vector3 forward)
@@ -410,11 +385,13 @@ namespace SixArena.Movement
                 return false;
 
             float radius = Mathf.Max(0.05f, characterController.radius * 0.82f);
-            float originOffset = characterController.radius + characterController.skinWidth + (strictAirborne ? 0.02f : 0.08f);
+            float originOffset = radius + characterController.skinWidth + (strictAirborne ? 0.05f : 0.10f);
             Vector3 origin = transform.position + Vector3.up * originOffset;
-            float distance = strictAirborne
-                ? characterController.skinWidth + 0.07f
-                : Mathf.Max(0.12f, settings.GroundProbeDistance) + 0.08f;
+            float bottomClearance = originOffset - radius;
+            float reachBelowFeet = strictAirborne
+                ? characterController.skinWidth + 0.055f
+                : Mathf.Max(0.12f, settings.GroundProbeDistance);
+            float distance = bottomClearance + reachBelowFeet;
             int hitCount = Physics.SphereCastNonAlloc(
                 origin,
                 radius,

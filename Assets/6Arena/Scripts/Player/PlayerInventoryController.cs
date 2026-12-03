@@ -66,12 +66,16 @@ namespace SixArena.Player
             if (item.itemType == LootItemType.Weapon && item.weaponStats != null && weaponController != null)
             {
                 weaponController.EquipWeapon(item.weaponStats);
+                if (IsServer && IsSpawned && !IsOwner)
+                    OwnerEquipWeaponByIdRpc((byte)item.weaponStats.weaponId);
                 return true;
             }
 
             if (item.itemType == LootItemType.Ammo && weaponController != null)
             {
                 weaponController.AddAmmo(item.ammoTargetSlot, quantity);
+                if (IsServer && IsSpawned && !IsOwner)
+                    OwnerAddAmmoRpc((byte)item.ammoTargetSlot, quantity);
                 InventoryChanged?.Invoke();
                 return true;
             }
@@ -177,6 +181,23 @@ namespace SixArena.Player
                     return;
                 }
             }
+        }
+
+        [Rpc(SendTo.Owner)]
+        private void OwnerEquipWeaponByIdRpc(byte weaponIdByte)
+        {
+            if (weaponController == null || !Enum.IsDefined(typeof(WeaponId), weaponIdByte))
+                return;
+            WeaponStatsSO stats = weaponController.ResolveWeaponStatsById((WeaponId)weaponIdByte);
+            if (stats != null)
+                weaponController.EquipWeapon(stats);
+        }
+
+        [Rpc(SendTo.Owner)]
+        private void OwnerAddAmmoRpc(byte slotByte, int amount)
+        {
+            if (weaponController != null && Enum.IsDefined(typeof(WeaponSlot), slotByte))
+                weaponController.AddAmmo((WeaponSlot)slotByte, amount);
         }
 
         [Rpc(SendTo.Server)]

@@ -284,9 +284,9 @@ namespace SixArena.Player
         private void OnWalk(InputAction.CallbackContext context) => walkHeld = context.ReadValueAsButton();
         private void OnSprint(InputAction.CallbackContext context) => sprintHeld = context.ReadValueAsButton();
         private void OnJump(InputAction.CallbackContext context) => jumpPressed = true;
-        private void OnCrouchStarted(InputAction.CallbackContext context) => crouchPressed = true;
-        private void OnCrouch(InputAction.CallbackContext context) => crouchHeld = context.ReadValueAsButton();
-        private void OnProne(InputAction.CallbackContext context) => pronePressed = true;
+        private void OnCrouchStarted(InputAction.CallbackContext context) => crouchPressed = false;
+        private void OnCrouch(InputAction.CallbackContext context) => crouchHeld = false;
+        private void OnProne(InputAction.CallbackContext context) => pronePressed = false;
         private void OnSlide(InputAction.CallbackContext context) => slidePressed = true;
         private void OnAim(InputAction.CallbackContext context) => aimHeld = context.ReadValueAsButton();
         private void OnPause(InputAction.CallbackContext context) => pausePressed = true;

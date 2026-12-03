@@ -744,8 +744,6 @@ MonoBehaviour:
   aimDistance: 2.45
   sprintExtraDistance: 0.45
   followHeight: 1.55
-  crouchHeight: 1.05
-  proneHeight: 0.48
   defaultShoulderOffset: 0.25
   aimShoulderOffset: 0.42
   collisionRadius: 0.22
@@ -755,8 +753,6 @@ MonoBehaviour:
     serializedVersion: 2
     m_Bits: 4294967295
   fpsStandingHeight: 1.62
-  fpsCrouchHeight: 1.02
-  fpsProneHeight: 0.44
   fpsDefaultFov: 72
   tpsDefaultFov: 62
   sprintFovBoost: 6
@@ -798,6 +794,9 @@ MonoBehaviour:
   maximumArmor: 100
   startAtMaximumHealth: 1
   supportsKnockdown: 0
+  enableAutoRegen: 1
+  autoRegenDelaySeconds: 4
+  autoRegenRatePerSecond: 6
 --- !u!114 &3606138395874610992
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -922,7 +921,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 2652736692
+  GlobalObjectIdHash: 1314774554
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0

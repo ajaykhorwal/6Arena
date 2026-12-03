@@ -45,6 +45,7 @@ namespace SixArena.Player
         private static readonly int HashWeaponType = Animator.StringToHash("WeaponType");
 
         private static readonly int HashFire = Animator.StringToHash("Fire");
+        private static readonly int HashJump = Animator.StringToHash("Jump");
         private static readonly int HashReload = Animator.StringToHash("Reload");
         private static readonly int HashWeaponSwitch = Animator.StringToHash("WeaponSwitch");
         private static readonly int HashMelee = Animator.StringToHash("Melee");
@@ -130,6 +131,8 @@ namespace SixArena.Player
             SetFloatIfExists(HashVerticalVelocity, motor.Velocity.y);
 
             SetBoolIfExists(HashIsGrounded, motor.IsGrounded);
+            if (motor.JumpStartedThisFrame)
+                SetTriggerIfExists(HashJump);
             SetBoolIfExists(HashIsSprinting, command.SprintHeld && motor.HorizontalSpeed > 4f && !motor.IsProne && !motor.IsCrouched);
             SetBoolIfExists(HashIsCrouching, motor.IsCrouched);
             SetBoolIfExists(HashIsProne, motor.IsProne);
@@ -146,6 +149,82 @@ namespace SixArena.Player
             animator.speed = isDead || isVaulting || isClimbing
                 ? 1f
                 : Mathf.Clamp(0.95f + motor.NormalizedSpeed * 0.12f, 0.9f, 1.2f);
+        }
+
+        /// <summary>
+        /// Drives full locomotion, sprint, jump, upper-body aim IK, and animator parameters
+        /// on remote networked player proxies where CharacterMotor is disabled.
+        /// </summary>
+        public void SynchronizeRemote(
+            Vector3 worldVelocity,
+            Vector2 localMoveInput,
+            float turnRateDegrees,
+            bool grounded,
+            bool sprinting,
+            bool aiming,
+            bool sliding,
+            bool crouched,
+            bool proneState,
+            bool vaulting,
+            bool climbing,
+            bool jumpTriggered,
+            float aimPitchDegrees,
+            float deltaTime)
+        {
+            if (animator == null || deltaTime <= 0f)
+                return;
+
+            if (animator.runtimeAnimatorController != cachedController)
+                CacheAnimatorParameters();
+
+            isGrounded = grounded;
+            isProne = proneState;
+            isSliding = sliding;
+            isVaulting = vaulting;
+            isClimbing = climbing;
+
+            float horizSpeed = new Vector2(worldVelocity.x, worldVelocity.z).magnitude;
+            float normSpeed = Mathf.Clamp01(horizSpeed / 7.5f);
+            float damp = 1f - Mathf.Exp(-14f * deltaTime);
+
+            smoothedSpeed = Mathf.Lerp(smoothedSpeed, normSpeed, damp);
+            smoothedMove = Vector2.Lerp(smoothedMove, Vector2.ClampMagnitude(localMoveInput, 1f), damp);
+            smoothedTurn = Mathf.Lerp(smoothedTurn, Mathf.Clamp(turnRateDegrees / 360f, -1f, 1f), damp);
+
+            SetFloatIfExists(HashSpeed, smoothedSpeed);
+            SetFloatIfExists(HashMoveX, smoothedMove.x);
+            SetFloatIfExists(HashMoveY, smoothedMove.y);
+            SetFloatIfExists(HashTurnRate, smoothedTurn);
+            SetFloatIfExists(HashVerticalVelocity, worldVelocity.y);
+
+            SetBoolIfExists(HashIsGrounded, grounded);
+            if (jumpTriggered)
+                SetTriggerIfExists(HashJump);
+            SetBoolIfExists(HashIsSprinting, sprinting && horizSpeed > 4f && !proneState && !crouched);
+            SetBoolIfExists(HashIsCrouching, crouched);
+            SetBoolIfExists(HashIsProne, proneState);
+            SetBoolIfExists(HashIsSliding, sliding);
+            SetBoolIfExists(HashIsAiming, aiming);
+            SetBoolIfExists(HashIsVaulting, vaulting);
+            SetBoolIfExists(HashIsClimbing, climbing);
+            SetBoolIfExists(HashIsDead, isDead);
+            SetIntIfExists(HashWeaponType, weaponReady ? weaponType : 0);
+
+            Quaternion aimRot = Quaternion.Euler(Mathf.Clamp(aimPitchDegrees, -75f, 75f), transform.eulerAngles.y, 0f);
+            SetAimDirection(transform.position + Vector3.up * 1.55f + (aimRot * Vector3.forward) * 25f);
+
+            var remoteCmd = new CharacterCommand
+            {
+                Move = localMoveInput,
+                SprintHeld = sprinting,
+                AimHeld = aiming,
+                CrouchHeld = crouched
+            };
+            UpdateUpperBodyLayer(remoteCmd, deltaTime);
+
+            animator.speed = isDead || isVaulting || isClimbing
+                ? 1f
+                : Mathf.Clamp(0.95f + normSpeed * 0.12f, 0.9f, 1.2f);
         }
 
         public void SetWeaponState(int type, bool holdingWeapon, Transform leftHandTarget = null, Transform rightHandTarget = null)
@@ -213,9 +292,20 @@ namespace SixArena.Player
         {
             isDead = dead;
             SetBoolIfExists(HashIsDead, dead);
+            if (dead)
+            {
+                upperBodyWeight = 0f;
+                leftHandIkWeight = 0f;
+                rightHandIkWeight = 0f;
+                lookIkWeight = 0f;
+                leftFootIkWeight = 0f;
+                rightFootIkWeight = 0f;
+                if (animator != null && animator.layerCount > 1)
+                    animator.SetLayerWeight(1, 0f);
+            }
             if (animator != null && dead && animator.HasState(0, Animator.StringToHash("Death")))
             {
-                animator.CrossFadeInFixedTime("Death", 0.12f, 0);
+                animator.CrossFadeInFixedTime("Death", 0.08f, 0);
                 currentFallbackState = "Death";
             }
         }
@@ -225,7 +315,17 @@ namespace SixArena.Player
             if (animator == null || animator.layerCount <= 1)
                 return;
 
-            bool allowUpper = !isDead && !isVaulting && !isClimbing && !isSliding && !isProne && weaponReady;
+            if (isDead)
+            {
+                upperBodyWeight = 0f;
+                leftHandIkWeight = 0f;
+                rightHandIkWeight = 0f;
+                lookIkWeight = 0f;
+                animator.SetLayerWeight(1, 0f);
+                return;
+            }
+
+            bool allowUpper = !isVaulting && !isClimbing && !isSliding && !isProne && weaponReady;
             float targetWeight = allowUpper ? 1f : 0f;
             upperBodyWeight = Mathf.MoveTowards(upperBodyWeight, targetWeight, ikSmoothSpeed * deltaTime);
             animator.SetLayerWeight(1, upperBodyWeight);
@@ -348,11 +448,16 @@ namespace SixArena.Player
 
             if (foundGround)
             {
-                float targetY = Mathf.Clamp(closestHit.point.y + footIkOffset, transform.position.y - 0.12f, transform.position.y + 0.35f);
-                Vector3 targetPos = new Vector3(closestHit.point.x, targetY, closestHit.point.z);
-                Quaternion footRot = Quaternion.FromToRotation(Vector3.up, closestHit.normal) * animator.GetIKRotation(goal);
+                float currentAnkleHeight = Mathf.Clamp(footPos.y - transform.position.y, footIkOffset, 0.24f);
+                float targetY = Mathf.Clamp(closestHit.point.y + currentAnkleHeight, transform.position.y - 0.16f, transform.position.y + 0.30f);
+                Vector3 targetPos = new Vector3(footPos.x, targetY, footPos.z);
+                float slopeAngle = Vector3.Angle(Vector3.up, closestHit.normal);
+                Quaternion baseFootRot = animator.GetIKRotation(goal);
+                Quaternion footRot = slopeAngle > 2.5f && slopeAngle < 45f
+                    ? Quaternion.FromToRotation(Vector3.up, closestHit.normal) * baseFootRot
+                    : baseFootRot;
                 animator.SetIKPositionWeight(goal, weight);
-                animator.SetIKRotationWeight(goal, weight * 0.7f);
+                animator.SetIKRotationWeight(goal, slopeAngle > 2.5f ? weight * 0.7f : 0f);
                 animator.SetIKPosition(goal, targetPos);
                 animator.SetIKRotation(goal, footRot);
             }

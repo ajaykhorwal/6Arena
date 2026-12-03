@@ -42,8 +42,6 @@ namespace SixArena.Player
         [SerializeField, Min(0.1f)] private float aimDistance = 2.45f;
         [SerializeField, Min(0f)] private float sprintExtraDistance = 0.45f;
         [SerializeField, Min(0f)] private float followHeight = 1.55f;
-        [SerializeField, Min(0f)] private float crouchHeight = 1.05f;
-        [SerializeField, Min(0f)] private float proneHeight = 0.48f;
         [SerializeField, Min(0f)] private float defaultShoulderOffset = 0.25f;
         [SerializeField, Min(0f)] private float aimShoulderOffset = 0.42f;
         [SerializeField, Min(0f)] private float collisionRadius = 0.22f;
@@ -53,8 +51,6 @@ namespace SixArena.Player
 
         [Header("First Person Framing")]
         [SerializeField, Min(0.2f)] private float fpsStandingHeight = 1.62f;
-        [SerializeField, Min(0.2f)] private float fpsCrouchHeight = 1.02f;
-        [SerializeField, Min(0.15f)] private float fpsProneHeight = 0.44f;
         [SerializeField, Range(50f, 105f)] private float fpsDefaultFov = 72f;
         [SerializeField, Range(40f, 95f)] private float tpsDefaultFov = 62f;
         [SerializeField, Min(0f)] private float sprintFovBoost = 6f;
@@ -74,6 +70,7 @@ namespace SixArena.Player
         private float externalScopeBlend;
         private float targetAimFovOverride = -1f;
         private float currentFov = 62f;
+        private float damageRollOffset;
         private bool aimHeld;
         private bool isLocallyOwned;
         private int originalCullingMask = -1;
@@ -127,6 +124,11 @@ namespace SixArena.Player
             pitch = Mathf.Clamp(pitch, minimumPitch, maximumPitch);
         }
 
+        public void SetYaw(float yawDegrees)
+        {
+            yaw = yawDegrees;
+        }
+
         public void TogglePerspective()
         {
             SetPerspective(IsFirstPerson ? CameraPerspectiveMode.ThirdPerson : CameraPerspectiveMode.FirstPerson);
@@ -148,6 +150,14 @@ namespace SixArena.Player
             recoilYawOffset += horizontalDegrees;
             pitch = Mathf.Clamp(pitch - verticalDegrees * 0.45f, minimumPitch, maximumPitch);
             yaw += horizontalDegrees * 0.45f;
+        }
+
+        public void TriggerDamageFlinch(float damageAmount)
+        {
+            float scale = Mathf.Clamp(damageAmount / 20f, 0.35f, 1.4f);
+            recoilPitchOffset -= 1.8f * scale;
+            recoilYawOffset += UnityEngine.Random.Range(-1.4f, 1.4f) * scale;
+            damageRollOffset = (UnityEngine.Random.value > 0.5f ? 1f : -1f) * 3.2f * scale;
         }
 
         public void SetAimFovOverride(float fov)
@@ -180,6 +190,7 @@ namespace SixArena.Player
             float dt = Time.deltaTime;
             recoilPitchOffset = Mathf.Lerp(recoilPitchOffset, 0f, 14f * dt);
             recoilYawOffset = Mathf.Lerp(recoilYawOffset, 0f, 14f * dt);
+            damageRollOffset = Mathf.Lerp(damageRollOffset, 0f, 12f * dt);
 
             float targetBlend = Mathf.Max(IsFirstPerson ? 1f : 0f, externalScopeBlend);
             fpsBlendFactor = perspectiveBlendDuration <= 0.001f
@@ -192,7 +203,7 @@ namespace SixArena.Player
             Quaternion lookRotation = Quaternion.Euler(
                 Mathf.Clamp(pitch + recoilPitchOffset, -85f, 85f),
                 yaw + recoilYawOffset,
-                0f);
+                damageRollOffset);
 
             cameraPivot.position = followTarget.position + Vector3.up * currentPivotHeight;
             cameraPivot.rotation = lookRotation;
@@ -281,8 +292,6 @@ namespace SixArena.Player
             followHeight = movementSettings.CameraFollowHeight;
             aimShoulderOffset = movementSettings.CameraAimShoulderOffset;
             fpsStandingHeight = movementSettings.FpsCameraHeight;
-            fpsCrouchHeight = movementSettings.FpsCrouchCameraHeight;
-            fpsProneHeight = movementSettings.FpsProneCameraHeight;
             fpsDefaultFov = movementSettings.FpsFieldOfView;
             pitch = Mathf.Clamp(pitch, minimumPitch, maximumPitch);
         }
@@ -298,22 +307,7 @@ namespace SixArena.Player
 
         private float ResolveTargetPivotHeight()
         {
-            if (motor == null)
-                return Mathf.Lerp(followHeight, fpsStandingHeight, fpsBlendFactor);
-
-            float tpsH = motor.Stance switch
-            {
-                CharacterStance.Prone => proneHeight,
-                CharacterStance.Crouching => crouchHeight,
-                _ => followHeight
-            };
-            float fpsH = motor.Stance switch
-            {
-                CharacterStance.Prone => fpsProneHeight,
-                CharacterStance.Crouching => fpsCrouchHeight,
-                _ => fpsStandingHeight
-            };
-            return Mathf.Lerp(tpsH, fpsH, fpsBlendFactor);
+            return Mathf.Lerp(followHeight, fpsStandingHeight, fpsBlendFactor);
         }
 
         private void ApplyPerspectiveCulling()

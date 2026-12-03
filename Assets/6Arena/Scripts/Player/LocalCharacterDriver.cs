@@ -164,10 +164,11 @@ namespace SixArena.Player
             motor.Simulate(command, cameraController.Yaw, Time.deltaTime);
             animationDriver.Synchronize(command, motor, Time.deltaTime);
 
-            bool isReloading = weaponController != null && weaponController.IsReloading;
-            bool isSwitching = weaponController != null && weaponController.IsSwitchingWeapon;
+            bool isDead = health != null && health.IsDead;
+            bool isReloading = !isDead && weaponController != null && weaponController.IsReloading;
+            bool isSwitching = !isDead && weaponController != null && weaponController.IsSwitchingWeapon;
             bool isUnarmed = weaponController == null || weaponController.IsUnarmed;
-            if (weaponController != null)
+            if (weaponController != null && !isDead)
             {
                 weaponController.Simulate(command);
                 isReloading = weaponController.IsReloading;
@@ -230,6 +231,8 @@ namespace SixArena.Player
 
         private void LateUpdate()
         {
+            if (health != null && health.IsDead)
+                return;
             if (ownership != null && ownership.IsLocallyOwned && cameraController != null && cameraController.enabled)
                 cameraController.Follow();
         }
@@ -269,14 +272,27 @@ namespace SixArena.Player
         {
             if (animationDriver != null)
                 animationDriver.PlayDamageReaction();
+            if (cameraController != null)
+                cameraController.TriggerDamageFlinch(amount);
+            AudioClip hurtClip = SixArena.Combat.CombatEffectsService.GetPlayerHurtClip();
+            if (hurtClip != null && SixArena.Audio.AudioManager.Instance != null)
+                SixArena.Audio.AudioManager.Instance.PlayClipAtPosition(hurtClip, transform.position, 0.7f, 0f);
         }
 
         private void OnDied()
         {
+            scopeToggledOn = false;
             if (motor != null)
                 motor.SetDead(true);
             if (animationDriver != null)
                 animationDriver.SetDead(true);
+            if (cameraController != null)
+            {
+                cameraController.SetScopeBlend(0f);
+                cameraController.SetPerspective(CameraPerspectiveMode.ThirdPerson);
+            }
+            if (weaponController != null)
+                weaponController.SetDeadState(true);
             if (inputSource != null)
                 inputSource.enabled = false;
         }
@@ -287,8 +303,11 @@ namespace SixArena.Player
                 motor.SetDead(false);
             if (animationDriver != null)
                 animationDriver.SetDead(false);
+            if (weaponController != null)
+                weaponController.SetDeadState(false);
             if (ownership != null && ownership.IsLocallyOwned && inputSource != null)
                 inputSource.enabled = true;
+            ApplyUserSettings();
         }
     }
 }

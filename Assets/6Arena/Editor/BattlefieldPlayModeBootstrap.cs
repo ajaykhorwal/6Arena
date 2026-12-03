@@ -1,4 +1,7 @@
+using SixArena.Combat;
+using SixArena.Multiplayer;
 using SixArena.Player;
+using SixArena.Settings;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -37,6 +40,9 @@ namespace SixArena.Editor
 
             setupAttempted = true;
             if (SceneManager.GetActiveScene().path != BattlefieldScenePath)
+                return;
+
+            if (Unity.Netcode.NetworkManager.Singleton != null && Unity.Netcode.NetworkManager.Singleton.IsListening)
                 return;
 
             DisablePreviewCamera();
@@ -100,11 +106,27 @@ namespace SixArena.Editor
             cameraController.PlayerCamera.gameObject.tag = "MainCamera";
             player.GetComponent<CharacterOwnership>().SetOwnership(0, true);
 
+            PlayerUserSettings settings = PlayerProfileService.Settings;
+            WeaponController wc = player.GetComponent<WeaponController>();
+            if (wc != null)
+                wc.ConfigureMatchLoadout(settings.selectedPrimaryWeaponId, settings.selectedSecondaryWeaponId, notifyNetwork: false);
+
             Debug.Log($"[6Arena] Spawned locally owned '{prefab.name}' at {spawnPosition:F2}.");
         }
 
         private static GameObject ResolvePlayerPrefab(out string resolvedPath)
         {
+            PlayerUserSettings profile = PlayerProfileService.Settings;
+            if (profile != null && GameManager.CharacterNames.Length > 0)
+            {
+                int idx = Mathf.Clamp(profile.selectedCharacterIndex, 0, GameManager.CharacterNames.Length - 1);
+                string profileId = GameManager.CharacterNames[idx];
+                resolvedPath = $"{RealisticPrefabRoot}/{profileId}.prefab";
+                GameObject fromLobby = AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath);
+                if (fromLobby != null)
+                    return fromLobby;
+            }
+
             string selectedId = EditorPrefs.GetString(SelectedCharacterPrefKey, DefaultRealisticId);
             if (!string.IsNullOrWhiteSpace(selectedId))
             {

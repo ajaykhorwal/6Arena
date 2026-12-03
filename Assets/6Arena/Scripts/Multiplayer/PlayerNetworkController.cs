@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using SixArena.Audio;
 using SixArena.Combat;
 using SixArena.Core;
 using SixArena.Movement;
@@ -31,12 +33,43 @@ namespace SixArena.Multiplayer
     }
 
     /// <summary>
-    /// Server-authoritative player NetworkBehaviour coordinating NGO ownership,
-    /// compressed state sync, server-validated hit registration, and remote player interpolation.
+    /// Server-authoritative player NetworkBehaviour coordinating 60 Hz WebSocket real-time state sync,
+    /// snapshot interpolation, lag-compensated server hit registration, remote animation sync,
+    /// and instant shot/hit/damage feedback across all 6 players.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class PlayerNetworkController : NetworkBehaviour
     {
+        private struct PoseHistorySample
+        {
+            public float ServerTime;
+            public Vector3 Position;
+            public float Yaw;
+        }
+
+        private struct RemoteSnapshot
+        {
+            public float ServerTime;
+            public Vector3 Position;
+            public Vector3 Velocity;
+            public float Yaw;
+            public float AimPitch;
+            public Vector2 MoveInput;
+            public byte StanceFlags;
+            public bool JumpTriggered;
+        }
+
+        private sealed class VictimHitAccum
+        {
+            public CharacterHealth Health;
+            public PlayerNetworkController NetController;
+            public float TotalDamage;
+            public HitZone BestZone;
+            public Vector3 BestHitPoint;
+        }
+
+        public static readonly List<PlayerNetworkController> ActivePlayers = new List<PlayerNetworkController>();
+
         [Header("Player Components")]
         [SerializeField] private CharacterOwnership ownership;
         [SerializeField] private CharacterInputSource inputSource;
@@ -46,11 +79,11 @@ namespace SixArena.Multiplayer
         [SerializeField] private CharacterHealth health;
         [SerializeField] private WeaponController weaponController;
         [SerializeField] private LocalCharacterDriver localDriver;
+        [SerializeField] private FirstPersonViewRig firstPersonRig;
 
-        [Header("Network Sync Settings")]
-        [SerializeField, Range(5f, 30f)] private float networkSendRateHz = 20f;
-        [SerializeField, Min(1f)] private float remotePositionLerpSpeed = 16f;
-        [SerializeField, Min(1f)] private float remoteRotationLerpSpeed = 18f;
+        [Header("60Hz Realtime Sync & Lag Compensation")]
+        [SerializeField, Range(15f, 60f)] private float networkSendRateHz = 60f;
+        [SerializeField, Range(0.015f, 0.12f)] private float remoteInterpolationDelay = 0.036f;
         [SerializeField] private LayerMask serverHitMask = ~0;
 
         public readonly NetworkVariable<NetworkPlayerNameData> NetPlayerName = new NetworkVariable<NetworkPlayerNameData>(
@@ -103,13 +136,35 @@ namespace SixArena.Multiplayer
         public readonly NetworkVariable<byte> NetStanceFlags = new NetworkVariable<byte>(
             1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
+        private const int PoseHistoryCapacity = 72;
+        private const int RemoteSnapshotCapacity = 24;
+
         private readonly RaycastHit[] serverHits = new RaycastHit[16];
+        private readonly PoseHistorySample[] poseHistory = new PoseHistorySample[PoseHistoryCapacity];
+        private int poseHistoryHead;
+        private int poseHistoryCount;
+
+        private readonly List<RemoteSnapshot> remoteSnapshots = new List<RemoteSnapshot>(RemoteSnapshotCapacity);
+        private readonly Dictionary<ulong, VictimHitAccum> pelletVictims = new Dictionary<ulong, VictimHitAccum>(6);
+
         private float nextSyncTime;
+        private float lastHeartbeatTime;
+        private float lastNetVarFallbackTime;
         private float lastServerFireTime;
+        private float lastServerSampleTime;
+        private bool hasServerPose;
         private Vector3 lastSentPosition;
         private float lastSentYaw;
+        private float lastSentAimPitch;
         private Vector2 lastSentMove;
         private byte lastSentFlags;
+        private bool pendingJumpFlag;
+
+        private float remoteRenderClock;
+        private float remoteLastArrivalUnscaled;
+        private float remotePrevYaw;
+        private bool remoteClockInitialized;
+        private bool remoteJumpQueued;
 
         public static event Action<ulong, ulong, WeaponId> ServerKillConfirmed;
         public static event Action<HitZone, float, bool> LocalHitMarkerConfirmed;
@@ -124,11 +179,15 @@ namespace SixArena.Multiplayer
             if (health == null) health = GetComponent<CharacterHealth>();
             if (weaponController == null) weaponController = GetComponent<WeaponController>();
             if (localDriver == null) localDriver = GetComponent<LocalCharacterDriver>();
+            if (firstPersonRig == null) firstPersonRig = GetComponentInChildren<FirstPersonViewRig>(true);
         }
 
         public override void OnNetworkSpawn()
         {
             base.OnNetworkSpawn();
+
+            if (!ActivePlayers.Contains(this))
+                ActivePlayers.Add(this);
 
             bool isLocalOwner = IsOwner;
             if (ownership != null)
@@ -142,15 +201,26 @@ namespace SixArena.Multiplayer
             {
                 cameraController.enabled = isLocalOwner;
                 cameraController.SetCursorOwnership(isLocalOwner);
+                if (isLocalOwner)
+                {
+                    cameraController.SetYaw(transform.eulerAngles.y);
+                    if (cameraController.PlayerCamera != null)
+                        cameraController.PlayerCamera.gameObject.tag = "MainCamera";
+                }
             }
             if (motor != null)
+            {
                 motor.enabled = isLocalOwner;
+                if (isLocalOwner)
+                    motor.ResetMotion(transform.position, transform.rotation);
+            }
 
             if (weaponController != null)
             {
                 weaponController.SetExternalNetworkAuthority(true);
                 if (isLocalOwner)
                 {
+                    weaponController.ExternalNetworkFireBatchHandler = HandleLocalWeaponFireBatch;
                     weaponController.ExternalNetworkFireHandler = HandleLocalWeaponFire;
                     weaponController.ExternalNetworkSlotSwitchHandler = HandleLocalSlotSwitch;
                     weaponController.ExternalNetworkReloadHandler = HandleLocalReload;
@@ -159,8 +229,10 @@ namespace SixArena.Multiplayer
 
             if (IsServer)
             {
+                hasServerPose = true;
                 NetPosition.Value = transform.position;
                 NetYaw.Value = transform.eulerAngles.y;
+                RecordServerPoseSample(GetServerNow(), transform.position, transform.eulerAngles.y);
                 if (health != null)
                 {
                     NetHealth.Value = health.CurrentHealth;
@@ -187,11 +259,23 @@ namespace SixArena.Multiplayer
             ApplyReplicatedLoadout();
 
             if (!isLocalOwner)
+            {
+                if (firstPersonRig != null)
+                {
+                    firstPersonRig.SetFirstPersonActive(false);
+                    firstPersonRig.gameObject.SetActive(false);
+                }
                 ApplyRemoteVisualLayer();
+                remotePrevYaw = NetYaw.Value;
+                if (NetPosition.Value != Vector3.zero && Vector3.Distance(transform.position, NetPosition.Value) > 0.1f)
+                    transform.SetPositionAndRotation(NetPosition.Value, Quaternion.Euler(0f, NetYaw.Value, 0f));
+            }
         }
 
         public override void OnNetworkDespawn()
         {
+            ActivePlayers.Remove(this);
+
             if (IsServer && health != null)
             {
                 health.HealthChanged -= OnServerHealthChanged;
@@ -218,25 +302,44 @@ namespace SixArena.Multiplayer
                 return;
 
             if (IsOwner)
+            {
+                if (motor != null && motor.JumpStartedThisFrame)
+                    pendingJumpFlag = true;
                 SyncOwnerMovementToServer();
+            }
             else
+            {
                 InterpolateRemotePlayer();
+            }
+        }
+
+        private float GetServerNow()
+        {
+            return NetworkManager != null ? NetworkManager.ServerTime.TimeAsFloat : Time.unscaledTime;
         }
 
         private void SyncOwnerMovementToServer()
         {
-            if (Time.time < nextSyncTime)
+            float now = Time.unscaledTime;
+            if (now < nextSyncTime)
                 return;
 
-            nextSyncTime = Time.time + (1f / Mathf.Max(5f, networkSendRateHz));
+            nextSyncTime = now + (1f / Mathf.Clamp(networkSendRateHz, 15f, 60f));
             Vector3 pos = transform.position;
             float yaw = transform.eulerAngles.y;
+            float aimPitch = cameraController != null ? cameraController.Pitch : 0f;
+            Vector3 vel = motor != null ? motor.Velocity : Vector3.zero;
             Vector2 move = motor != null ? motor.LocalMoveInput : Vector2.zero;
             byte flags = BuildStanceFlags();
+            bool jump = pendingJumpFlag;
 
-            bool changed = Vector3.SqrMagnitude(pos - lastSentPosition) > 0.0004f
-                || Mathf.Abs(Mathf.DeltaAngle(yaw, lastSentYaw)) > 1.2f
-                || Vector2.SqrMagnitude(move - lastSentMove) > 0.002f
+            bool heartbeatDue = now - lastHeartbeatTime >= 0.25f;
+            bool changed = jump
+                || heartbeatDue
+                || Vector3.SqrMagnitude(pos - lastSentPosition) > 0.0001f
+                || Mathf.Abs(Mathf.DeltaAngle(yaw, lastSentYaw)) > 0.4f
+                || Mathf.Abs(aimPitch - lastSentAimPitch) > 0.8f
+                || Vector2.SqrMagnitude(move - lastSentMove) > 0.001f
                 || flags != lastSentFlags;
 
             if (!changed)
@@ -244,37 +347,171 @@ namespace SixArena.Multiplayer
 
             lastSentPosition = pos;
             lastSentYaw = yaw;
+            lastSentAimPitch = aimPitch;
             lastSentMove = move;
             lastSentFlags = flags;
-            SubmitMovementStateRpc(pos, yaw, move, flags);
+            lastHeartbeatTime = now;
+            pendingJumpFlag = false;
+
+            SubmitRealtimeStateRpc(pos, yaw, aimPitch, vel, move, flags, jump);
         }
 
         private void InterpolateRemotePlayer()
         {
             float dt = Time.deltaTime;
-            transform.position = Vector3.Lerp(transform.position, NetPosition.Value, remotePositionLerpSpeed * dt);
-            Quaternion targetRot = Quaternion.Euler(0f, NetYaw.Value, 0f);
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, remoteRotationLerpSpeed * dt);
+            if (dt <= 0f)
+                return;
 
-            if (animationDriver != null && animationDriver.Animator != null)
+            Vector3 targetPos;
+            Vector3 targetVel;
+            float targetYaw;
+            float targetPitch;
+            Vector2 targetMove;
+            byte flags;
+            bool jumpThisFrame = remoteJumpQueued;
+            remoteJumpQueued = false;
+
+            if (remoteSnapshots.Count > 0)
             {
-                byte flags = NetStanceFlags.Value;
-                var fakeCmd = new CharacterCommand
+                RemoteSnapshot latest = remoteSnapshots[remoteSnapshots.Count - 1];
+                if (!remoteClockInitialized)
                 {
-                    Move = NetMoveInput.Value,
-                    SprintHeld = (flags & (1 << 3)) != 0,
-                    AimHeld = (flags & (1 << 4)) != 0,
-                    CrouchHeld = (flags & (1 << 1)) != 0
-                };
-                if (motor != null)
-                    animationDriver.Synchronize(fakeCmd, motor, dt);
+                    remoteRenderClock = latest.ServerTime - remoteInterpolationDelay;
+                    remoteClockInitialized = true;
+                }
+                else
+                {
+                    remoteRenderClock += dt;
+                    float desiredClock = latest.ServerTime - remoteInterpolationDelay;
+                    float drift = desiredClock - remoteRenderClock;
+                    if (Mathf.Abs(drift) > 0.22f)
+                        remoteRenderClock = desiredClock;
+                    else
+                        remoteRenderClock += drift * Mathf.Clamp01(dt * 8f);
+                }
+
+                SampleRemoteSnapshots(remoteRenderClock, out targetPos, out targetVel, out targetYaw, out targetPitch, out targetMove, out flags);
+            }
+            else
+            {
+                targetPos = NetPosition.Value;
+                targetVel = Vector3.zero;
+                targetYaw = NetYaw.Value;
+                targetPitch = 0f;
+                targetMove = NetMoveInput.Value;
+                flags = NetStanceFlags.Value;
+            }
+
+            if (Vector3.SqrMagnitude(transform.position - targetPos) > 36f)
+                transform.position = targetPos;
+            else
+                transform.position = Vector3.Lerp(transform.position, targetPos, 1f - Mathf.Exp(-28f * dt));
+
+            float yawSmooth = Mathf.LerpAngle(transform.eulerAngles.y, targetYaw, 1f - Mathf.Exp(-26f * dt));
+            transform.rotation = Quaternion.Euler(0f, yawSmooth, 0f);
+
+            float turnRate = Mathf.DeltaAngle(remotePrevYaw, yawSmooth) / Mathf.Max(0.001f, dt);
+            remotePrevYaw = yawSmooth;
+
+            if (animationDriver != null)
+            {
+                bool grounded = (flags & (1 << 0)) != 0;
+                bool crouched = (flags & (1 << 1)) != 0;
+                bool proneState = (flags & (1 << 2)) != 0;
+                bool sprinting = (flags & (1 << 3)) != 0;
+                bool aiming = (flags & (1 << 4)) != 0;
+                bool sliding = (flags & (1 << 5)) != 0;
+                bool vaulting = (flags & (1 << 6)) != 0;
+                bool climbing = (flags & (1 << 7)) != 0;
+
+                animationDriver.SynchronizeRemote(
+                    targetVel,
+                    targetMove,
+                    turnRate,
+                    grounded,
+                    sprinting,
+                    aiming,
+                    sliding,
+                    crouched,
+                    proneState,
+                    vaulting,
+                    climbing,
+                    jumpThisFrame,
+                    targetPitch,
+                    dt);
+
                 if (weaponController != null)
+                {
                     animationDriver.SetWeaponState(
                         weaponController.GetAnimationWeaponType(),
                         weaponController.HasWeaponEquipped,
                         weaponController.LeftHandIkTarget,
                         weaponController.RightHandIkTarget);
+                }
             }
+        }
+
+        private void SampleRemoteSnapshots(
+            float renderTime,
+            out Vector3 pos,
+            out Vector3 vel,
+            out float yaw,
+            out float aimPitch,
+            out Vector2 moveInput,
+            out byte flags)
+        {
+            int count = remoteSnapshots.Count;
+            if (count == 1)
+            {
+                RemoteSnapshot only = remoteSnapshots[0];
+                float extrap = Mathf.Clamp(renderTime - only.ServerTime, 0f, 0.08f);
+                pos = only.Position + only.Velocity * extrap;
+                vel = only.Velocity;
+                yaw = only.Yaw;
+                aimPitch = only.AimPitch;
+                moveInput = only.MoveInput;
+                flags = only.StanceFlags;
+                return;
+            }
+
+            if (renderTime <= remoteSnapshots[0].ServerTime)
+            {
+                RemoteSnapshot first = remoteSnapshots[0];
+                pos = first.Position;
+                vel = first.Velocity;
+                yaw = first.Yaw;
+                aimPitch = first.AimPitch;
+                moveInput = first.MoveInput;
+                flags = first.StanceFlags;
+                return;
+            }
+
+            for (int i = 0; i < count - 1; i++)
+            {
+                RemoteSnapshot a = remoteSnapshots[i];
+                RemoteSnapshot b = remoteSnapshots[i + 1];
+                if (renderTime >= a.ServerTime && renderTime <= b.ServerTime)
+                {
+                    float span = Mathf.Max(0.0001f, b.ServerTime - a.ServerTime);
+                    float t = Mathf.Clamp01((renderTime - a.ServerTime) / span);
+                    pos = Vector3.Lerp(a.Position, b.Position, t);
+                    vel = Vector3.Lerp(a.Velocity, b.Velocity, t);
+                    yaw = Mathf.LerpAngle(a.Yaw, b.Yaw, t);
+                    aimPitch = Mathf.Lerp(a.AimPitch, b.AimPitch, t);
+                    moveInput = Vector2.Lerp(a.MoveInput, b.MoveInput, t);
+                    flags = t < 0.5f ? a.StanceFlags : b.StanceFlags;
+                    return;
+                }
+            }
+
+            RemoteSnapshot last = remoteSnapshots[count - 1];
+            float extra = Mathf.Clamp(renderTime - last.ServerTime, 0f, 0.08f);
+            pos = last.Position + last.Velocity * extra;
+            vel = last.Velocity;
+            yaw = last.Yaw;
+            aimPitch = last.AimPitch;
+            moveInput = last.MoveInput;
+            flags = last.StanceFlags;
         }
 
         private byte BuildStanceFlags()
@@ -295,7 +532,16 @@ namespace SixArena.Multiplayer
         private void HandleLocalWeaponFire(Vector3 origin, Vector3 direction, WeaponId weaponId)
         {
             if (IsOwner)
-                SubmitWeaponFireRpc(origin, direction.normalized, (byte)weaponId);
+                HandleLocalWeaponFireBatch(origin, new[] { direction.normalized }, weaponId, transform.position + Vector3.up * 1.4f);
+        }
+
+        private void HandleLocalWeaponFireBatch(Vector3 origin, Vector3[] directions, WeaponId weaponId, Vector3 visualMuzzle)
+        {
+            if (!IsOwner || directions == null || directions.Length == 0)
+                return;
+
+            float shotTime = GetServerNow();
+            SubmitWeaponFireBatchRpc(origin, directions, (byte)weaponId, visualMuzzle, shotTime);
         }
 
         private void HandleLocalSlotSwitch(WeaponSlot slot)
@@ -310,21 +556,77 @@ namespace SixArena.Multiplayer
                 SubmitReloadRpc();
         }
 
-        [Rpc(SendTo.Server)]
-        private void SubmitMovementStateRpc(Vector3 position, float yaw, Vector2 moveInput, byte stanceFlags)
+        [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable)]
+        private void SubmitRealtimeStateRpc(Vector3 position, float yaw, float aimPitch, Vector3 velocity, Vector2 moveInput, byte stanceFlags, bool jumpTriggered)
         {
-            // Basic server-side anti-teleport speed validation
-            float maxAllowedStep = 14f * (1f / Mathf.Max(5f, networkSendRateHz) + 0.25f);
-            if (Vector3.Distance(NetPosition.Value, position) <= maxAllowedStep || NetPosition.Value == Vector3.zero)
-            {
-                NetPosition.Value = position;
-                transform.position = position;
-            }
+            float now = GetServerNow();
+            float dt = hasServerPose ? Mathf.Clamp(now - lastServerSampleTime, 0.005f, 0.5f) : 0.1f;
 
-            NetYaw.Value = yaw;
-            transform.rotation = Quaternion.Euler(0f, yaw, 0f);
-            NetMoveInput.Value = Vector2.ClampMagnitude(moveInput, 1f);
-            NetStanceFlags.Value = stanceFlags;
+            float maxAllowedStep = 18f * dt + 2.5f;
+            if (!hasServerPose || Vector3.Distance(transform.position, position) <= maxAllowedStep)
+            {
+                hasServerPose = true;
+                lastServerSampleTime = now;
+                transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+                RecordServerPoseSample(now, position, yaw);
+
+                if (Time.unscaledTime - lastNetVarFallbackTime >= 0.2f)
+                {
+                    lastNetVarFallbackTime = Time.unscaledTime;
+                    NetPosition.Value = position;
+                    NetYaw.Value = yaw;
+                    NetMoveInput.Value = Vector2.ClampMagnitude(moveInput, 1f);
+                    NetStanceFlags.Value = stanceFlags;
+                }
+
+                BroadcastRealtimeSnapshotRpc(now, position, yaw, aimPitch, velocity, Vector2.ClampMagnitude(moveInput, 1f), stanceFlags, jumpTriggered);
+            }
+            else
+            {
+                // Anti-cheat / desync correction back to authoritative server position
+                TeleportOwnerRpc(transform.position, transform.eulerAngles.y, RpcTarget.Single(OwnerClientId, RpcTargetUse.Temp));
+            }
+        }
+
+        [Rpc(SendTo.NotOwner, Delivery = RpcDelivery.Unreliable)]
+        private void BroadcastRealtimeSnapshotRpc(float serverTime, Vector3 position, float yaw, float aimPitch, Vector3 velocity, Vector2 moveInput, byte stanceFlags, bool jumpTriggered)
+        {
+            if (IsServer)
+                return;
+
+            if (jumpTriggered)
+                remoteJumpQueued = true;
+
+            if (remoteSnapshots.Count > 0 && serverTime <= remoteSnapshots[remoteSnapshots.Count - 1].ServerTime)
+                return;
+
+            remoteSnapshots.Add(new RemoteSnapshot
+            {
+                ServerTime = serverTime,
+                Position = position,
+                Velocity = velocity,
+                Yaw = yaw,
+                AimPitch = aimPitch,
+                MoveInput = moveInput,
+                StanceFlags = stanceFlags,
+                JumpTriggered = jumpTriggered
+            });
+
+            if (remoteSnapshots.Count > RemoteSnapshotCapacity)
+                remoteSnapshots.RemoveAt(0);
+            remoteLastArrivalUnscaled = Time.unscaledTime;
+        }
+
+        [Rpc(SendTo.SpecifiedInParams)]
+        private void TeleportOwnerRpc(Vector3 position, float yaw, RpcParams rpcParams = default)
+        {
+            if (motor != null)
+                motor.ResetMotion(position, Quaternion.Euler(0f, yaw, 0f));
+            else
+                transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+
+            if (cameraController != null)
+                cameraController.SetYaw(yaw);
         }
 
         [Rpc(SendTo.Server)]
@@ -349,86 +651,296 @@ namespace SixArena.Multiplayer
         }
 
         [Rpc(SendTo.Server)]
-        private void SubmitWeaponFireRpc(Vector3 origin, Vector3 direction, byte weaponIdByte, RpcParams rpcParams = default)
+        private void SubmitWeaponFireBatchRpc(
+            Vector3 origin,
+            Vector3[] directions,
+            byte weaponIdByte,
+            Vector3 visualMuzzle,
+            float clientShotServerTime,
+            RpcParams rpcParams = default)
         {
             if (health != null && (health.IsDead || health.IsKnockedDown))
                 return;
+            if (directions == null || directions.Length == 0 || directions.Length > 16)
+                return;
 
-            // Server anti-cheat: origin proximity + fire rate gate
             Vector3 expectedCenter = transform.position + Vector3.up * 1.55f;
-            if (Vector3.Distance(origin, expectedCenter) > 4.0f)
+            if (Vector3.Distance(origin, expectedCenter) > 4.2f)
                 origin = expectedCenter;
 
             WeaponId weaponId = (WeaponId)weaponIdByte;
-            WeaponStatsSO stats = WeaponManager.Instance != null ? WeaponManager.Instance.GetWeapon(weaponId) : null;
-            float minInterval = stats != null ? stats.SecondsBetweenShots * 0.85f : 0.06f;
-            if (Time.time - lastServerFireTime < minInterval)
+            WeaponStatsSO stats = ResolveServerWeaponStats(weaponId);
+            float minInterval = stats != null ? stats.SecondsBetweenShots * 0.80f : 0.06f;
+            if (Time.unscaledTime - lastServerFireTime < minInterval)
                 return;
-            lastServerFireTime = Time.time;
+            lastServerFireTime = Time.unscaledTime;
 
             float maxRange = stats != null ? stats.maxRangeMeters : 200f;
-            int hitCount = Physics.RaycastNonAlloc(origin, direction.normalized, serverHits, maxRange, serverHitMask, QueryTriggerInteraction.Ignore);
-
-            float bestDist = float.MaxValue;
-            RaycastHit bestHit = default;
-            bool hitAny = false;
-            for (int i = 0; i < hitCount; i++)
-            {
-                Transform t = serverHits[i].transform;
-                if (t == transform || t.IsChildOf(transform))
-                    continue;
-                if (serverHits[i].distance < bestDist)
-                {
-                    bestDist = serverHits[i].distance;
-                    bestHit = serverHits[i];
-                    hitAny = true;
-                }
-            }
-
-            Vector3 endPoint = hitAny ? bestHit.point : origin + direction.normalized * maxRange;
-            BroadcastShotVisualsRpc(origin, endPoint, hitAny);
-
-            if (!hitAny)
-                return;
-
-            HitZone zone = HitZone.Body;
-            HitboxZone hitbox = bestHit.collider.GetComponent<HitboxZone>();
-            if (hitbox != null)
-                zone = hitbox.Zone;
-            else if (bestHit.collider.CompareTag(GameConstants.TagHitboxHead))
-                zone = HitZone.Head;
-            else if (bestHit.collider.CompareTag(GameConstants.TagHitboxLimb))
-                zone = HitZone.Limb;
-
-            float dmg = stats != null ? stats.EvaluateDamage(bestHit.distance, zone) : 25f;
             float armorPen = stats != null ? stats.armorPenetrationRatio : 0.5f;
 
-            CharacterHealth victimHealth = hitbox != null ? hitbox.OwnerHealth : bestHit.collider.GetComponentInParent<CharacterHealth>();
-            if (victimHealth != null && victimHealth != health)
+            float serverNow = GetServerNow();
+            float rewindTime = Mathf.Clamp(clientShotServerTime, serverNow - GameConstants.MaxLagCompensationSeconds, serverNow);
+
+            int count = directions.Length;
+            Vector3[] endPoints = new Vector3[count];
+            byte[] hitKinds = new byte[count];
+            Vector3[] hitNormals = new Vector3[count];
+            pelletVictims.Clear();
+
+            List<(PlayerNetworkController player, Vector3 origPos, Quaternion origRot)> rewound = ApplyLagCompensationRewind(rewindTime);
+            try
             {
-                bool applied = victimHealth.ApplyDamage(dmg, armorPen, OwnerClientId);
-                if (applied)
+                for (int p = 0; p < count; p++)
                 {
-                    NetDamageDealt.Value += dmg;
-                    bool killed = victimHealth.IsDead;
-                    if (killed)
+                    Vector3 dir = directions[p].sqrMagnitude > 0.0001f ? directions[p].normalized : transform.forward;
+                    int hitCount = Physics.RaycastNonAlloc(origin, dir, serverHits, maxRange, serverHitMask, QueryTriggerInteraction.Ignore);
+
+                    float bestDist = float.MaxValue;
+                    RaycastHit bestHit = default;
+                    bool hitAny = false;
+                    for (int i = 0; i < hitCount; i++)
                     {
-                        NetKills.Value += 1;
-                        PlayerNetworkController victimNet = victimHealth.GetComponent<PlayerNetworkController>();
-                        ulong victimId = victimNet != null ? victimNet.OwnerClientId : 0;
-                        ServerKillConfirmed?.Invoke(OwnerClientId, victimId, weaponId);
+                        Transform t = serverHits[i].transform;
+                        if (t == transform || t.IsChildOf(transform))
+                            continue;
+                        if (serverHits[i].distance < bestDist)
+                        {
+                            bestDist = serverHits[i].distance;
+                            bestHit = serverHits[i];
+                            hitAny = true;
+                        }
                     }
 
-                    NotifyHitMarkerRpc((byte)zone, dmg, killed, RpcTarget.Single(rpcParams.Receive.SenderClientId, RpcTargetUse.Temp));
+                    endPoints[p] = hitAny ? bestHit.point : origin + dir * Mathf.Min(95f, maxRange);
+                    hitNormals[p] = hitAny ? bestHit.normal : Vector3.up;
+
+                    if (!hitAny)
+                    {
+                        hitKinds[p] = 0;
+                        continue;
+                    }
+
+                    HitZone zone = HitZone.Body;
+                    HitboxZone hitbox = bestHit.collider.GetComponent<HitboxZone>();
+                    if (hitbox != null)
+                        zone = hitbox.Zone;
+                    else if (bestHit.collider.CompareTag(GameConstants.TagHitboxHead))
+                        zone = HitZone.Head;
+                    else if (bestHit.collider.CompareTag(GameConstants.TagHitboxLimb))
+                        zone = HitZone.Limb;
+
+                    CharacterHealth victimHealth = hitbox != null ? hitbox.OwnerHealth : bestHit.collider.GetComponentInParent<CharacterHealth>();
+                    if (victimHealth != null && victimHealth != health && !victimHealth.IsDead)
+                    {
+                        hitKinds[p] = zone == HitZone.Head ? (byte)3 : (byte)2;
+                        float dmg = stats != null ? stats.EvaluateDamage(bestHit.distance, zone) : 25f;
+                        PlayerNetworkController victimNet = victimHealth.GetComponent<PlayerNetworkController>();
+                        ulong victimKey = victimNet != null ? victimNet.OwnerClientId : (ulong)victimHealth.GetInstanceID();
+
+                        if (!pelletVictims.TryGetValue(victimKey, out VictimHitAccum accum))
+                        {
+                            accum = new VictimHitAccum
+                            {
+                                Health = victimHealth,
+                                NetController = victimNet,
+                                TotalDamage = 0f,
+                                BestZone = zone,
+                                BestHitPoint = bestHit.point
+                            };
+                            pelletVictims[victimKey] = accum;
+                        }
+
+                        accum.TotalDamage += dmg;
+                        if (zone == HitZone.Head || (zone == HitZone.Body && accum.BestZone == HitZone.Limb))
+                        {
+                            accum.BestZone = zone;
+                            accum.BestHitPoint = bestHit.point;
+                        }
+                    }
+                    else
+                    {
+                        hitKinds[p] = 1;
+                    }
+                }
+            }
+            finally
+            {
+                RestoreLagCompensationRewind(rewound);
+            }
+
+            Vector3 remoteMuzzle = Vector3.Distance(visualMuzzle, transform.position) < 3.5f
+                ? visualMuzzle
+                : transform.position + Vector3.up * 1.42f + transform.forward * 0.55f;
+
+            BroadcastShotBatchVisualsRpc(remoteMuzzle, endPoints, weaponIdByte, hitKinds, hitNormals);
+
+            foreach (VictimHitAccum accum in pelletVictims.Values)
+            {
+                if (accum.TotalDamage <= 0f || accum.Health == null || accum.Health.IsDead)
+                    continue;
+
+                bool applied = accum.Health.ApplyDamage(accum.TotalDamage, armorPen, OwnerClientId, transform.position, accum.BestZone);
+                if (!applied)
+                    continue;
+
+                NetDamageDealt.Value += accum.TotalDamage;
+                bool killed = accum.Health.IsDead;
+                if (killed)
+                {
+                    NetKills.Value += 1;
+                    ulong victimId = accum.NetController != null ? accum.NetController.OwnerClientId : 0;
+                    ServerKillConfirmed?.Invoke(OwnerClientId, victimId, weaponId);
+                }
+
+                NotifyHitMarkerRpc(
+                    accum.BestHitPoint,
+                    (byte)accum.BestZone,
+                    accum.TotalDamage,
+                    killed,
+                    RpcTarget.Single(rpcParams.Receive.SenderClientId, RpcTargetUse.Temp));
+
+                if (accum.NetController != null && accum.NetController.OwnerClientId != rpcParams.Receive.SenderClientId)
+                {
+                    NotifyVictimDamagedRpc(
+                        accum.TotalDamage,
+                        transform.position,
+                        (byte)accum.BestZone,
+                        RpcTarget.Single(accum.NetController.OwnerClientId, RpcTargetUse.Temp));
                 }
             }
         }
 
+        private WeaponStatsSO ResolveServerWeaponStats(WeaponId weaponId)
+        {
+            if (WeaponManager.Instance != null)
+            {
+                WeaponStatsSO fromMgr = WeaponManager.Instance.GetWeapon(weaponId);
+                if (fromMgr != null)
+                    return fromMgr;
+            }
+            return weaponController != null ? weaponController.ResolveWeaponStatsById(weaponId) : null;
+        }
+
+        private void RecordServerPoseSample(float serverTime, Vector3 pos, float yaw)
+        {
+            poseHistory[poseHistoryHead] = new PoseHistorySample
+            {
+                ServerTime = serverTime,
+                Position = pos,
+                Yaw = yaw
+            };
+            poseHistoryHead = (poseHistoryHead + 1) % PoseHistoryCapacity;
+            if (poseHistoryCount < PoseHistoryCapacity)
+                poseHistoryCount++;
+        }
+
+        private bool TrySamplePoseAtTime(float targetTime, out Vector3 pos, out float yaw)
+        {
+            pos = transform.position;
+            yaw = transform.eulerAngles.y;
+            if (poseHistoryCount == 0)
+                return false;
+
+            int oldestIdx = (poseHistoryHead - poseHistoryCount + PoseHistoryCapacity) % PoseHistoryCapacity;
+            PoseHistorySample prev = poseHistory[oldestIdx];
+            if (targetTime <= prev.ServerTime || poseHistoryCount == 1)
+            {
+                pos = prev.Position;
+                yaw = prev.Yaw;
+                return true;
+            }
+
+            for (int i = 1; i < poseHistoryCount; i++)
+            {
+                int idx = (oldestIdx + i) % PoseHistoryCapacity;
+                PoseHistorySample curr = poseHistory[idx];
+                if (targetTime <= curr.ServerTime)
+                {
+                    float span = Mathf.Max(0.0001f, curr.ServerTime - prev.ServerTime);
+                    float t = Mathf.Clamp01((targetTime - prev.ServerTime) / span);
+                    pos = Vector3.Lerp(prev.Position, curr.Position, t);
+                    yaw = Mathf.LerpAngle(prev.Yaw, curr.Yaw, t);
+                    return true;
+                }
+                prev = curr;
+            }
+
+            pos = prev.Position;
+            yaw = prev.Yaw;
+            return true;
+        }
+
+        private List<(PlayerNetworkController player, Vector3 origPos, Quaternion origRot)> ApplyLagCompensationRewind(float rewindTime)
+        {
+            var rewound = new List<(PlayerNetworkController, Vector3, Quaternion)>(ActivePlayers.Count);
+            for (int i = 0; i < ActivePlayers.Count; i++)
+            {
+                PlayerNetworkController other = ActivePlayers[i];
+                if (other == null || other == this || other.health == null || other.health.IsDead)
+                    continue;
+
+                if (other.TrySamplePoseAtTime(rewindTime, out Vector3 pastPos, out float pastYaw))
+                {
+                    rewound.Add((other, other.transform.position, other.transform.rotation));
+                    other.transform.SetPositionAndRotation(pastPos, Quaternion.Euler(0f, pastYaw, 0f));
+                }
+            }
+
+            if (rewound.Count > 0)
+                Physics.SyncTransforms();
+
+            return rewound;
+        }
+
+        private static void RestoreLagCompensationRewind(List<(PlayerNetworkController player, Vector3 origPos, Quaternion origRot)> rewound)
+        {
+            if (rewound == null || rewound.Count == 0)
+                return;
+
+            for (int i = 0; i < rewound.Count; i++)
+            {
+                if (rewound[i].player != null)
+                    rewound[i].player.transform.SetPositionAndRotation(rewound[i].origPos, rewound[i].origRot);
+            }
+            Physics.SyncTransforms();
+        }
+
         [Rpc(SendTo.NotOwner)]
-        private void BroadcastShotVisualsRpc(Vector3 origin, Vector3 endPoint, bool hitAny)
+        private void BroadcastShotBatchVisualsRpc(Vector3 muzzlePos, Vector3[] endPoints, byte weaponIdByte, byte[] hitKinds, Vector3[] hitNormals)
         {
             if (animationDriver != null)
                 animationDriver.TriggerFire();
+
+            WeaponId weaponId = (WeaponId)weaponIdByte;
+            Vector3 firstDir = (endPoints != null && endPoints.Length > 0)
+                ? (endPoints[0] - muzzlePos).normalized
+                : transform.forward;
+            if (firstDir.sqrMagnitude < 0.001f)
+                firstDir = transform.forward;
+
+            CombatEffectsService.Instance.SpawnMuzzleBlast(muzzlePos, firstDir, weaponId);
+            AudioClip shotClip = CombatEffectsService.GetGunshotClip(weaponId);
+            if (shotClip != null && AudioManager.Instance != null)
+                AudioManager.Instance.PlayClipAtPosition(shotClip, muzzlePos, 0.78f);
+
+            if (endPoints == null)
+                return;
+
+            bool isHeavy = weaponId == WeaponId.SniperRifle || weaponId == WeaponId.Shotgun;
+            for (int i = 0; i < endPoints.Length; i++)
+            {
+                Vector3 end = endPoints[i];
+                CombatEffectsService.Instance.SpawnBulletTracer(muzzlePos, end, isHeavy, isEnemyShot: true);
+
+                byte kind = (hitKinds != null && i < hitKinds.Length) ? hitKinds[i] : (byte)0;
+                Vector3 normal = (hitNormals != null && i < hitNormals.Length) ? hitNormals[i] : Vector3.up;
+                Vector3 dir = (end - muzzlePos).normalized;
+
+                if (kind == 2 || kind == 3)
+                    CombatEffectsService.Instance.SpawnBloodSplatter(end, normal, dir, isHeadshot: kind == 3);
+                else if (kind == 1)
+                    CombatEffectsService.Instance.SpawnSurfaceImpact(end, normal);
+            }
         }
 
         [Rpc(SendTo.NotOwner)]
@@ -448,18 +960,39 @@ namespace SixArena.Multiplayer
         }
 
         [Rpc(SendTo.SpecifiedInParams)]
-        private void NotifyHitMarkerRpc(byte zoneByte, float damage, bool killed, RpcParams rpcParams = default)
+        private void NotifyHitMarkerRpc(Vector3 hitPoint, byte zoneByte, float damage, bool killed, RpcParams rpcParams = default)
         {
-            LocalHitMarkerConfirmed?.Invoke((HitZone)zoneByte, damage, killed);
+            HitZone zone = (HitZone)zoneByte;
+            LocalHitMarkerConfirmed?.Invoke(zone, damage, killed);
+            CombatEffectsService.Instance.SpawnBloodSplatter(hitPoint, Vector3.up, (hitPoint - transform.position).normalized, zone == HitZone.Head);
+            CombatEffectsService.Instance.RegisterFloatingDamage(hitPoint + Vector3.up * 0.14f, damage, zone == HitZone.Head);
+
+            AudioClip fleshClip = CombatEffectsService.GetFleshHitClip();
+            if (fleshClip != null && AudioManager.Instance != null)
+                AudioManager.Instance.PlayClipAtPosition(fleshClip, transform.position, 0.75f, 0f);
+        }
+
+        [Rpc(SendTo.SpecifiedInParams)]
+        private void NotifyVictimDamagedRpc(float damage, Vector3 attackerPosition, byte zoneByte, RpcParams rpcParams = default)
+        {
+            if (health != null)
+                health.TriggerReplicatedHitFeedback(damage, attackerPosition, (HitZone)zoneByte);
         }
 
         private void ApplyRemoteVisualLayer()
         {
             int remoteLayer = LayerMask.NameToLayer(GameConstants.LayerRemotePlayerModel);
+            int hitboxLayer = LayerMask.NameToLayer(GameConstants.LayerHitbox);
             if (remoteLayer < 0)
                 return;
             foreach (Renderer r in GetComponentsInChildren<Renderer>(true))
+            {
+                if (firstPersonRig != null && r.transform.IsChildOf(firstPersonRig.transform))
+                    continue;
+                if (hitboxLayer >= 0 && r.gameObject.layer == hitboxLayer)
+                    continue;
                 r.gameObject.layer = remoteLayer;
+            }
         }
 
         private void OnServerHealthChanged(float current, float max) => NetHealth.Value = current;

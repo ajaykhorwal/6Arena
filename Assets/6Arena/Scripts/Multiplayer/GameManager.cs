@@ -18,19 +18,19 @@ namespace SixArena.Multiplayer
         public static readonly string[] CharacterNames =
         {
             "SciFiSoldier", "Cyborg", "Ninja", "Samurai", "ManBase",
-            "WomanBase", "CasualMan", "Pirate", "Astronaut", "Soldier"
+            "WomanBase", "CasualMan", "Pirate", "Astronaut"
         };
 
         public static readonly string[] CharacterDisplayNames =
         {
             "VECTOR", "KAIRO", "HAYATO", "KENSHIN", "CARLO",
-            "SARA", "ALOK", "CORSAIR", "ANDY", "VIKRAM"
+            "SARA", "ALOK", "CORSAIR", "ANDY"
         };
 
         public static readonly string[] CharacterTitles =
         {
             "Exo Assaulter", "Cyber Vanguard", "Shadow Assassin", "Blade Ronin", "Spec-Ops Merc",
-            "Recon Scout", "Street Beat Tactician", "Island Raider", "Orbital Ranger", "Tactical Commando"
+            "Recon Scout", "Street Beat Tactician", "Island Raider", "Orbital Ranger"
         };
 
         [SerializeField] private MatchConfig activeConfig = default;
@@ -46,6 +46,7 @@ namespace SixArena.Multiplayer
 
         public event Action<MatchPhase> PhaseChanged;
         public MatchPhase CurrentPhase { get; private set; } = MatchPhase.Lobby;
+        public bool IsTrainingLaunch { get; private set; }
 
         private void Awake()
         {
@@ -156,8 +157,24 @@ namespace SixArena.Multiplayer
             PhaseChanged?.Invoke(phase);
         }
 
+        public void StartTrainingBattlefield()
+        {
+            if (NetworkSessionManager.Instance != null)
+                NetworkSessionManager.Instance.ShutdownSession();
+
+            IsTrainingLaunch = true;
+            SetMatchPhase(MatchPhase.InProgress);
+            SceneManager.LoadScene(GameConstants.SceneBattlefield, LoadSceneMode.Single);
+        }
+
+        public void ClearTrainingLaunchFlag()
+        {
+            IsTrainingLaunch = false;
+        }
+
         public void LoadSceneAuthoritative(string sceneName)
         {
+            IsTrainingLaunch = false;
             if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.SceneManager != null)
             {
                 NetworkManager.Singleton.SceneManager.OnLoadEventCompleted -= OnNetworkBattlefieldLoaded;
@@ -172,9 +189,16 @@ namespace SixArena.Multiplayer
 
         public void ReturnToLobby()
         {
+            IsTrainingLaunch = false;
             if (NetworkSessionManager.Instance != null)
+            {
+                if (NetworkSessionManager.Instance.IsServer)
+                    LobbyManager.BroadcastLanCloseStatic(NetworkSessionManager.Instance.CurrentPort);
                 NetworkSessionManager.Instance.ShutdownSession();
+            }
 
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
             SetMatchPhase(MatchPhase.Lobby);
             SceneManager.LoadScene(GameConstants.SceneMainMenu, LoadSceneMode.Single);
         }

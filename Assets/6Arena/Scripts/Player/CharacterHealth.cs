@@ -11,6 +11,11 @@ namespace SixArena.Player
         [SerializeField] private bool startAtMaximumHealth = true;
         [SerializeField] private bool supportsKnockdown = false;
 
+        [Header("Passive Healing (Out of Combat)")]
+        [SerializeField] private bool enableAutoRegen = true;
+        [SerializeField, Min(0f)] private float autoRegenDelaySeconds = 4.0f;
+        [SerializeField, Min(0f)] private float autoRegenRatePerSecond = 6.0f;
+
         public float MaximumHealth => maximumHealth;
         public float MaximumArmor => maximumArmor;
         public float CurrentHealth { get; private set; }
@@ -18,10 +23,17 @@ namespace SixArena.Player
         public bool IsKnockedDown { get; private set; }
         public bool IsDead { get; private set; }
         public ulong LastAttackerClientId { get; private set; }
+        public float AutoRegenDelaySeconds => autoRegenDelaySeconds;
+        public float AutoRegenRatePerSecond => autoRegenRatePerSecond;
+        public float TimeSinceLastDamage { get; private set; }
+        public bool IsAutoHealing { get; private set; }
+        public Vector3 LastDamageOrigin { get; private set; }
+        public bool HasLastDamageOrigin { get; private set; }
 
         public event Action<float, float> HealthChanged;
         public event Action<float, float> ArmorChanged;
         public event Action<float> Damaged;
+        public event Action<float, Vector3, SixArena.Core.HitZone> DetailedDamaged;
         public event Action<float> Healed;
         public event Action KnockedDown;
         public event Action Revived;
@@ -34,6 +46,56 @@ namespace SixArena.Player
                 CurrentHealth = maximumHealth;
             else
                 CurrentHealth = Mathf.Clamp(CurrentHealth, 0f, maximumHealth);
+
+            TimeSinceLastDamage = autoRegenDelaySeconds;
+        }
+
+        private void Update()
+        {
+            if (!Application.isPlaying)
+                return;
+
+            TimeSinceLastDamage += Time.deltaTime;
+
+            if (!enableAutoRegen || IsDead || IsKnockedDown || CurrentHealth <= 0f || CurrentHealth >= maximumHealth)
+            {
+                IsAutoHealing = false;
+                return;
+            }
+
+            if (TimeSinceLastDamage < autoRegenDelaySeconds)
+            {
+                IsAutoHealing = false;
+                return;
+            }
+
+            Unity.Netcode.NetworkObject netObj = GetComponent<Unity.Netcode.NetworkObject>();
+            if (netObj != null && netObj.IsSpawned && Unity.Netcode.NetworkManager.Singleton != null && !Unity.Netcode.NetworkManager.Singleton.IsServer)
+                return;
+
+            float healStep = autoRegenRatePerSecond * Time.deltaTime;
+            if (healStep <= 0f)
+            {
+                IsAutoHealing = false;
+                return;
+            }
+
+            IsAutoHealing = true;
+            CurrentHealth = Mathf.Min(maximumHealth, CurrentHealth + healStep);
+            HealthChanged?.Invoke(CurrentHealth, maximumHealth);
+
+            if (CurrentHealth >= maximumHealth)
+            {
+                CurrentHealth = maximumHealth;
+                IsAutoHealing = false;
+            }
+        }
+
+        public void SetAutoRegenEnabled(bool enabledRegen)
+        {
+            enableAutoRegen = enabledRegen;
+            if (!enabledRegen)
+                IsAutoHealing = false;
         }
 
         public void SetKnockdownEnabled(bool enabledKnockdown)
@@ -43,10 +105,15 @@ namespace SixArena.Player
 
         public bool ApplyDamage(float amount)
         {
-            return ApplyDamage(amount, 0f, ulong.MaxValue);
+            return ApplyDamage(amount, 0f, ulong.MaxValue, Vector3.zero, SixArena.Core.HitZone.Body);
         }
 
         public bool ApplyDamage(float amount, float armorPenetrationRatio, ulong attackerClientId)
+        {
+            return ApplyDamage(amount, armorPenetrationRatio, attackerClientId, Vector3.zero, SixArena.Core.HitZone.Body);
+        }
+
+        public bool ApplyDamage(float amount, float armorPenetrationRatio, ulong attackerClientId, Vector3 damageSourcePosition, SixArena.Core.HitZone zone = SixArena.Core.HitZone.Body)
         {
             if (amount <= 0f)
             {
@@ -56,6 +123,14 @@ namespace SixArena.Player
 
             if (IsDead)
                 return false;
+
+            TimeSinceLastDamage = 0f;
+            IsAutoHealing = false;
+            if (damageSourcePosition != Vector3.zero)
+            {
+                LastDamageOrigin = damageSourcePosition;
+                HasLastDamageOrigin = true;
+            }
 
             LastAttackerClientId = attackerClientId;
             float healthDamage = amount;
@@ -71,6 +146,7 @@ namespace SixArena.Player
             CurrentHealth = Mathf.Max(0f, CurrentHealth - healthDamage);
             HealthChanged?.Invoke(CurrentHealth, maximumHealth);
             Damaged?.Invoke(healthDamage);
+            DetailedDamaged?.Invoke(healthDamage, damageSourcePosition, zone);
 
             if (CurrentHealth <= 0f)
             {
@@ -85,6 +161,7 @@ namespace SixArena.Player
                 {
                     IsKnockedDown = false;
                     IsDead = true;
+                    IsAutoHealing = false;
                     Died?.Invoke();
                 }
             }
@@ -146,6 +223,10 @@ namespace SixArena.Player
             CurrentArmor = 0f;
             IsKnockedDown = false;
             IsDead = false;
+            IsAutoHealing = false;
+            TimeSinceLastDamage = autoRegenDelaySeconds;
+            HasLastDamageOrigin = false;
+            LastDamageOrigin = Vector3.zero;
             HealthChanged?.Invoke(CurrentHealth, maximumHealth);
             ArmorChanged?.Invoke(CurrentArmor, maximumArmor);
             Respawned?.Invoke();
@@ -166,6 +247,19 @@ namespace SixArena.Player
             if (wasKnocked && !knockedDown && !dead) Revived?.Invoke();
             if (!wasDead && dead) Died?.Invoke();
             if (wasDead && !dead) Respawned?.Invoke();
+        }
+
+        public void TriggerReplicatedHitFeedback(float damage, Vector3 sourcePos, SixArena.Core.HitZone zone)
+        {
+            TimeSinceLastDamage = 0f;
+            IsAutoHealing = false;
+            if (sourcePos != Vector3.zero)
+            {
+                LastDamageOrigin = sourcePos;
+                HasLastDamageOrigin = true;
+            }
+            Damaged?.Invoke(damage);
+            DetailedDamaged?.Invoke(damage, sourcePos, zone);
         }
 
         private void OnValidate()

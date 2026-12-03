@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 6339027553317865522}
   - component: {fileID: 6683291248842826524}
   - component: {fileID: 2582134519372866746}
+  - component: {fileID: 71899216015767722}
   - component: {fileID: 534901305253200405}
   m_Layer: 0
   m_Name: MatchSystems
@@ -47,16 +48,16 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 3111446169
+  GlobalObjectIdHash: 0
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0
   Ownership: 1
   AlwaysReplicateAsRoot: 0
   SynchronizeTransform: 1
-  m_InScenePlaced: 1
+  m_InScenePlaced: 0
   ActiveSceneSynchronization: 0
-  SceneMigrationSynchronization: 0
+  SceneMigrationSynchronization: 1
   SpawnWithObservers: 1
   DontDestroyWithOwner: 0
   AutoObjectParentSync: 1
@@ -85,7 +86,6 @@ MonoBehaviour:
   - {fileID: 5194084334166185404, guid: 35c153171d02b0148999af05acfcca6b, type: 3}
   - {fileID: 6816854322089339842, guid: 2a0649e1730b41a43ba47775059ad0d3, type: 3}
   - {fileID: 7883442205621358791, guid: a0f3e4da1fe5c034f81bfd484a135050, type: 3}
-  - {fileID: 8326015162321353507, guid: 6ffa1b3b3366fc3429b859dcae1a380b, type: 3}
   matchEndReturnDelay: 8
 --- !u!114 &2582134519372866746
 MonoBehaviour:
@@ -103,13 +103,13 @@ MonoBehaviour:
   initialCenter: {x: 110, y: 0, z: 110}
   initialRadius: 110
   phases:
-  - waitSeconds: 45
-    shrinkSeconds: 30
-    targetRadius: 80
+  - waitSeconds: 40
+    shrinkSeconds: 28
+    targetRadius: 78
     damagePerSecond: 2
-  - waitSeconds: 35
-    shrinkSeconds: 25
-    targetRadius: 52
+  - waitSeconds: 30
+    shrinkSeconds: 24
+    targetRadius: 50
     damagePerSecond: 5
   - waitSeconds: 25
     shrinkSeconds: 20
@@ -123,6 +123,20 @@ MonoBehaviour:
     shrinkSeconds: 15
     targetRadius: 4
     damagePerSecond: 30
+--- !u!114 &71899216015767722
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1714002318717099770}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d6919504b82bfaf41a1c7de1911fb9a2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: SixArena.Runtime::SixArena.Multiplayer.SafeZoneVisualizer
+  wallHeight: 140
+  zoneColor: {r: 0.12, g: 0.56, b: 1, a: 0.2}
 --- !u!114 &534901305253200405
 MonoBehaviour:
   m_ObjectHideFlags: 0

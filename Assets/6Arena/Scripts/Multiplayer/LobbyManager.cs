@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using SixArena.Core;
@@ -81,9 +82,22 @@ namespace SixArena.Multiplayer
             IsReady == other.IsReady;
     }
 
+    public sealed class DiscoveredLanServer
+    {
+        public string IpAddress;
+        public ushort Port;
+        public bool UseWebSockets;
+        public int CurrentPlayers;
+        public int MaxPlayers;
+        public string ServerName;
+        public float LastSeenUnscaledTime;
+
+        public string Endpoint => $"{IpAddress}:{Port}";
+    }
+
     /// <summary>
-    /// Authoritative NGO lobby controller supporting room creation, joining, LAN quick-match discovery,
-    /// character synchronization across all 10 characters, ready-up state, and countdown launch.
+    /// Authoritative NGO lobby controller supporting 6-player LAN room creation, direct IP joining,
+    /// multi-subnet UDP LAN discovery, character & 2-gun loadout sync, ready-up state, and countdown launch.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class LobbyManager : NetworkBehaviour
@@ -100,14 +114,21 @@ namespace SixArena.Multiplayer
         private UdpClient lanBroadcaster;
         private UdpClient lanListener;
         private float nextBroadcastTime;
+        private string serverDisplayName = "6Arena LAN";
+        private ushort serverListenPort = GameConstants.DefaultGamePort;
         private readonly List<string> discoveredEndpoints = new List<string>();
+        private readonly List<DiscoveredLanServer> discoveredServers = new List<DiscoveredLanServer>();
+        private readonly List<IPEndPoint> cachedBroadcastTargets = new List<IPEndPoint>();
+        private bool launchingMatch;
 
         public static LobbyManager Instance { get; private set; }
         public int RequiredPlayersToStart => Mathf.Max(1, minPlayersToStart);
         public IReadOnlyList<string> DiscoveredServers => discoveredEndpoints;
+        public IReadOnlyList<DiscoveredLanServer> DiscoveredLanServers => discoveredServers;
 
         public event Action LobbyUpdated;
         public event Action<string> StatusMessageChanged;
+        public event Action DiscoveredServersChanged;
 
         private void Awake()
         {
@@ -117,15 +138,62 @@ namespace SixArena.Multiplayer
                 return;
             }
             Instance = this;
-            if (transform.parent == null)
-                DontDestroyOnLoad(gameObject);
             Players = new NetworkList<LobbyPlayerState>();
+        }
+
+        private void OnEnable()
+        {
+            if (NetworkSessionManager.Instance != null)
+            {
+                NetworkSessionManager.Instance.ConnectionFailed += HandleSessionConnectionFailed;
+                NetworkSessionManager.Instance.ConnectedToServer += HandleSessionConnectedToServer;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (NetworkSessionManager.Instance != null)
+            {
+                NetworkSessionManager.Instance.ConnectionFailed -= HandleSessionConnectionFailed;
+                NetworkSessionManager.Instance.ConnectedToServer -= HandleSessionConnectedToServer;
+            }
+        }
+
+        public override void OnDestroy()
+        {
+            if (IsServer)
+                BroadcastLanCloseStatic(serverListenPort);
+            StopLanDiscovery();
+            if (Players != null)
+            {
+                Players.Dispose();
+                Players = null;
+            }
+            if (Instance == this)
+                Instance = null;
+            base.OnDestroy();
+        }
+
+        private void OnApplicationQuit()
+        {
+            if (IsServer || (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.IsServer))
+                BroadcastLanCloseStatic(serverListenPort);
+        }
+
+        public void ConfigureServerMetadata(string roomName, ushort port)
+        {
+            if (!string.IsNullOrWhiteSpace(roomName))
+                serverDisplayName = roomName.Trim();
+            if (port > 0)
+                serverListenPort = port;
         }
 
         public override void OnNetworkSpawn()
         {
             base.OnNetworkSpawn();
-            Players.OnListChanged += _ => LobbyUpdated?.Invoke();
+            launchingMatch = false;
+            if (Players != null)
+                Players.OnListChanged += HandlePlayersListChanged;
 
             if (IsServer)
             {
@@ -137,12 +205,49 @@ namespace SixArena.Multiplayer
                     AddOrUpdatePlayerOnServer(clientId);
 
                 StartLanBroadcast();
+                if (IsHost)
+                {
+                    string hostIp = NetworkSessionManager.GetBestLanIPv4Address();
+                    StatusMessageChanged?.Invoke($"WebSocket Room LIVE! Share IP: {hostIp}:{serverListenPort}");
+                }
             }
             else
             {
                 SyncLocalProfileAndLoadoutToServer();
+                StatusMessageChanged?.Invoke("Connected via WebSocket! Click READY when your fighter & guns are set.");
             }
 
+            LobbyUpdated?.Invoke();
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            if (Players != null)
+                Players.OnListChanged -= HandlePlayersListChanged;
+
+            if (IsServer && NetworkManager != null)
+            {
+                NetworkManager.OnClientConnectedCallback -= OnServerClientConnected;
+                NetworkManager.OnClientDisconnectCallback -= OnServerClientDisconnected;
+            }
+
+            StopLanBroadcasterOnly();
+            base.OnNetworkDespawn();
+        }
+
+        private void HandlePlayersListChanged(NetworkListEvent<LobbyPlayerState> _)
+        {
+            LobbyUpdated?.Invoke();
+        }
+
+        private void HandleSessionConnectedToServer()
+        {
+            LobbyUpdated?.Invoke();
+        }
+
+        private void HandleSessionConnectionFailed(string reason)
+        {
+            StatusMessageChanged?.Invoke(reason);
             LobbyUpdated?.Invoke();
         }
 
@@ -164,6 +269,17 @@ namespace SixArena.Multiplayer
             return Players != null && Players.Count >= RequiredPlayersToStart && GetReadyCount() == Players.Count;
         }
 
+        public bool CanLocalPlayerStartMatch()
+        {
+            if (!IsSpawned || Players == null || Players.Count < 2)
+                return false;
+            if (GetReadyCount() < Players.Count)
+                return false;
+            if (IsServer)
+                return true;
+            return Players.Count > 0 && NetworkManager != null && Players[0].ClientId == NetworkManager.LocalClientId;
+        }
+
         public void SyncLocalProfileAndLoadoutToServer()
         {
             if (!IsSpawned)
@@ -177,33 +293,23 @@ namespace SixArena.Multiplayer
                 (byte)s.selectedSecondaryWeaponId);
         }
 
-        public override void OnNetworkDespawn()
-        {
-            if (IsServer && NetworkManager != null)
-            {
-                NetworkManager.OnClientConnectedCallback -= OnServerClientConnected;
-                NetworkManager.OnClientDisconnectCallback -= OnServerClientDisconnected;
-            }
-            StopLanDiscovery();
-            base.OnNetworkDespawn();
-        }
-
         private void Update()
         {
-            if (IsServer && NetworkManager != null && NetworkManager.IsListening)
+            if (IsServer && NetworkManager != null && NetworkManager.IsListening && !launchingMatch)
             {
-                if (Time.time >= nextBroadcastTime)
+                if (Time.unscaledTime >= nextBroadcastTime)
                 {
-                    nextBroadcastTime = Time.time + 1.0f;
+                    nextBroadcastTime = Time.unscaledTime + 1.0f;
                     BroadcastLanBeacon();
                 }
 
                 if (CountdownActive.Value)
                 {
-                    CountdownRemaining.Value = Mathf.Max(0f, CountdownRemaining.Value - Time.deltaTime);
+                    CountdownRemaining.Value = Mathf.Max(0f, CountdownRemaining.Value - Time.unscaledDeltaTime);
                     if (CountdownRemaining.Value <= 0f)
                     {
                         CountdownActive.Value = false;
+                        launchingMatch = true;
                         LaunchMatchOnServer();
                     }
                 }
@@ -221,8 +327,20 @@ namespace SixArena.Multiplayer
                 return;
             }
 
-            bool ok = NetworkSessionManager.Instance.StartHostSession("0.0.0.0", port, s.playerName, (byte)s.selectedCharacterIndex);
-            StatusMessageChanged?.Invoke(ok ? $"Room hosted on port {port}." : "Failed to host room.");
+            serverDisplayName = string.IsNullOrWhiteSpace(s.playerName) ? "6Arena Host" : $"{s.playerName.Trim()}'s Room";
+            serverListenPort = port == 0 ? GameConstants.DefaultGamePort : port;
+
+            bool ok = NetworkSessionManager.Instance.StartHostSession("0.0.0.0", serverListenPort, s.playerName, (byte)s.selectedCharacterIndex);
+            if (ok)
+            {
+                string ip = NetworkSessionManager.GetBestLanIPv4Address();
+                StatusMessageChanged?.Invoke($"WebSocket Room LIVE! Share IP: {ip}:{serverListenPort}");
+            }
+            else
+            {
+                StatusMessageChanged?.Invoke("Failed to host room.");
+            }
+            LobbyUpdated?.Invoke();
         }
 
         public void JoinRoom(string ipAddress, ushort port = GameConstants.DefaultGamePort)
@@ -234,13 +352,83 @@ namespace SixArena.Multiplayer
                 return;
             }
 
-            bool ok = NetworkSessionManager.Instance.StartClientSession(ipAddress, port, s.playerName, (byte)s.selectedCharacterIndex);
-            StatusMessageChanged?.Invoke(ok ? $"Connecting to {ipAddress}:{port}..." : "Connection failed.");
+            if (!NetworkSessionManager.TryParseAddressAndPort(ipAddress, port, out string resolvedIp, out ushort resolvedPort))
+            {
+                StatusMessageChanged?.Invoke($"Invalid IP address '{ipAddress}'. Use e.g. 192.168.1.42");
+                return;
+            }
+
+            s.lastServerIp = resolvedIp;
+            s.lastServerPort = resolvedPort;
+            PlayerProfileService.SaveSettings(s);
+
+            StatusMessageChanged?.Invoke($"Connecting via WebSocket to {resolvedIp}:{resolvedPort}...");
+            bool ok = NetworkSessionManager.Instance.StartClientSession(resolvedIp, resolvedPort, s.playerName, (byte)s.selectedCharacterIndex);
+            if (!ok)
+                StatusMessageChanged?.Invoke($"Failed to connect to {resolvedIp}:{resolvedPort}.");
+            LobbyUpdated?.Invoke();
+        }
+
+        public void LeaveRoom()
+        {
+            if (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.IsServer)
+            {
+                CloseServer();
+                return;
+            }
+
+            StopLanBroadcasterOnly();
+            NetworkSessionManager.Instance?.ShutdownSession();
+            StatusMessageChanged?.Invoke("Left room. Select a hosted game or enter an IP.");
+            LobbyUpdated?.Invoke();
+        }
+
+        public void CloseServer()
+        {
+            BroadcastLanCloseStatic(serverListenPort);
+            if (IsServer && CountdownActive.Value)
+                CountdownActive.Value = false;
+
+            StopLanBroadcasterOnly();
+            NetworkSessionManager.Instance?.ShutdownSession();
+
+            // Remove own closed endpoint across all local IPv4 adapters immediately
+            foreach (string ip in NetworkSessionManager.GetLocalLanIPv4Addresses())
+                RemoveDiscoveredServer(ip, serverListenPort);
+            RemoveDiscoveredServer("127.0.0.1", serverListenPort);
+
+            StatusMessageChanged?.Invoke("Server closed and removed from network list.");
+            DiscoveredServersChanged?.Invoke();
+            LobbyUpdated?.Invoke();
+        }
+
+        public void RefreshLanDiscovery()
+        {
+            StartLanDiscoveryListener();
+            float now = Time.unscaledTime;
+            bool changed = false;
+            for (int i = discoveredServers.Count - 1; i >= 0; i--)
+            {
+                if (now - discoveredServers[i].LastSeenUnscaledTime > 2.5f)
+                {
+                    discoveredEndpoints.Remove(discoveredServers[i].Endpoint);
+                    discoveredServers.RemoveAt(i);
+                    changed = true;
+                }
+            }
+            SendLanProbe();
+            if (changed)
+                DiscoveredServersChanged?.Invoke();
         }
 
         public void QuickMatch()
         {
-            if (discoveredEndpoints.Count > 0)
+            if (discoveredServers.Count > 0)
+            {
+                DiscoveredLanServer target = discoveredServers[0];
+                JoinRoom(target.IpAddress, target.Port);
+            }
+            else if (discoveredEndpoints.Count > 0)
             {
                 string[] parts = discoveredEndpoints[0].Split(':');
                 ushort p = parts.Length > 1 && ushort.TryParse(parts[1], out ushort parsed) ? parsed : GameConstants.DefaultGamePort;
@@ -256,7 +444,7 @@ namespace SixArena.Multiplayer
         {
             if (!IsSpawned)
             {
-                StatusMessageChanged?.Invoke("First click 'HOST 6P ROOM' (Player 1) or 'JOIN ROOM (IP)' (Players 2-6) before clicking READY.");
+                StatusMessageChanged?.Invoke("First click 'HOST 6P ROOM' (PC 1) or 'JOIN ROOM (IP)' (PCs 2-6) before clicking READY.");
                 return;
             }
 
@@ -292,28 +480,15 @@ namespace SixArena.Multiplayer
                 StatusMessageChanged?.Invoke("Host or Join a 6-Player Room first.");
                 return;
             }
-            if (!IsServer)
-            {
-                StatusMessageChanged?.Invoke("Only the Host can launch once all 6/6 players are READY.");
-                return;
-            }
 
-            if (Players.Count < RequiredPlayersToStart)
+            if (IsServer)
             {
-                StatusMessageChanged?.Invoke($"Waiting for all {RequiredPlayersToStart} players to join ({Players.Count}/{RequiredPlayersToStart}).");
-                return;
+                TryBeginCountdownOnServer(allowPartialSquad: true);
             }
-
-            int readyCount = GetReadyCount();
-            if (readyCount < Players.Count)
+            else
             {
-                StatusMessageChanged?.Invoke($"Cannot start until all 6 players press READY ({readyCount}/{Players.Count} Ready).");
-                return;
+                RequestLeaderStartMatchRpc();
             }
-
-            CountdownRemaining.Value = countdownSeconds;
-            CountdownActive.Value = true;
-            StatusMessageChanged?.Invoke("All 6 players READY! Starting match...");
         }
 
         public void HostCancelCountdown()
@@ -323,6 +498,41 @@ namespace SixArena.Multiplayer
             CountdownActive.Value = false;
             CountdownRemaining.Value = 0f;
             StatusMessageChanged?.Invoke("Countdown cancelled.");
+            LobbyUpdated?.Invoke();
+        }
+
+        [Rpc(SendTo.Server)]
+        private void RequestLeaderStartMatchRpc(RpcParams rpcParams = default)
+        {
+            if (Players == null || Players.Count == 0 || Players[0].ClientId != rpcParams.Receive.SenderClientId)
+                return;
+
+            TryBeginCountdownOnServer(allowPartialSquad: true);
+        }
+
+        private void TryBeginCountdownOnServer(bool allowPartialSquad)
+        {
+            if (!IsServer || Players == null)
+                return;
+
+            int minRequired = allowPartialSquad ? 2 : RequiredPlayersToStart;
+            if (Players.Count < minRequired)
+            {
+                StatusMessageChanged?.Invoke($"Need at least {minRequired} players in room to start ({Players.Count}/{RequiredPlayersToStart}).");
+                return;
+            }
+
+            int readyCount = GetReadyCount();
+            if (readyCount < Players.Count)
+            {
+                StatusMessageChanged?.Invoke($"Waiting for all connected players to press READY ({readyCount}/{Players.Count} Ready).");
+                return;
+            }
+
+            CountdownRemaining.Value = countdownSeconds;
+            CountdownActive.Value = true;
+            StatusMessageChanged?.Invoke($"All {Players.Count} players READY! Deploying to Battlefield...");
+            LobbyUpdated?.Invoke();
         }
 
         [Rpc(SendTo.Server)]
@@ -380,19 +590,19 @@ namespace SixArena.Multiplayer
 
         private void EvaluateAutoStartOnServer()
         {
-            if (!IsServer)
+            if (!IsServer || Players == null)
                 return;
 
             int readyCount = GetReadyCount();
-            if (Players.Count < RequiredPlayersToStart || readyCount < Players.Count)
+            if (Players.Count < 2 || readyCount < Players.Count)
             {
                 if (CountdownActive.Value)
                     HostCancelCountdown();
-                StatusMessageChanged?.Invoke($"Waiting for all {RequiredPlayersToStart} players Ready: {readyCount}/{RequiredPlayersToStart} Ready ({Players.Count}/{RequiredPlayersToStart} Joined)");
+                StatusMessageChanged?.Invoke($"Waiting for Ready: {readyCount}/{Players.Count} Ready ({Players.Count}/{RequiredPlayersToStart} Joined)");
                 return;
             }
 
-            if (!CountdownActive.Value)
+            if (Players.Count >= RequiredPlayersToStart && readyCount == Players.Count && !CountdownActive.Value)
             {
                 CountdownRemaining.Value = countdownSeconds;
                 CountdownActive.Value = true;
@@ -455,6 +665,7 @@ namespace SixArena.Multiplayer
 
         private void LaunchMatchOnServer()
         {
+            BroadcastLanCloseStatic(serverListenPort);
             StopLanDiscovery();
             if (GameManager.Instance != null)
             {
@@ -469,16 +680,81 @@ namespace SixArena.Multiplayer
 
         public void StartLanDiscoveryListener()
         {
-            if (lanListener != null)
-                return;
+            if (lanListener == null)
+            {
+                try
+                {
+                    lanListener = new UdpClient { ExclusiveAddressUse = false, EnableBroadcast = true };
+                    lanListener.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    lanListener.Client.Bind(new IPEndPoint(IPAddress.Any, GameConstants.LanDiscoveryPort));
+                    lanListener.Client.Blocking = false;
+                }
+                catch
+                {
+                    lanListener?.Close();
+                    lanListener = null;
+                }
+            }
+
+            SendLanProbe();
+        }
+
+        private void SendLanProbe()
+        {
             try
             {
-                lanListener = new UdpClient(GameConstants.LanDiscoveryPort) { EnableBroadcast = true };
-                lanListener.Client.Blocking = false;
+                RefreshBroadcastTargets();
+                using var probeClient = new UdpClient { EnableBroadcast = true };
+                byte[] data = Encoding.UTF8.GetBytes(GameConstants.LanDiscoveryProbeMagic);
+                for (int i = 0; i < cachedBroadcastTargets.Count; i++)
+                    probeClient.Send(data, data.Length, cachedBroadcastTargets[i]);
             }
             catch
             {
-                lanListener = null;
+                // Ignore transient probe send failures.
+            }
+        }
+
+        public static void BroadcastLanCloseStatic(ushort port)
+        {
+            try
+            {
+                ushort targetPort = port == 0 ? GameConstants.DefaultGamePort : port;
+                byte[] data = Encoding.UTF8.GetBytes($"{GameConstants.LanDiscoveryCloseMagic}|{targetPort}");
+                var targets = new List<IPEndPoint> { new IPEndPoint(IPAddress.Broadcast, GameConstants.LanDiscoveryPort) };
+
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                        continue;
+
+                    foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork || ua.IPv4Mask == null)
+                            continue;
+                        byte[] ipBytes = ua.Address.GetAddressBytes();
+                        byte[] maskBytes = ua.IPv4Mask.GetAddressBytes();
+                        byte[] broadcastBytes = new byte[4];
+                        for (int i = 0; i < 4; i++)
+                            broadcastBytes[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
+                        var ep = new IPEndPoint(new IPAddress(broadcastBytes), GameConstants.LanDiscoveryPort);
+                        if (!targets.Contains(ep))
+                            targets.Add(ep);
+                    }
+                }
+
+                using var closeClient = new UdpClient { EnableBroadcast = true };
+                for (int repeat = 0; repeat < 2; repeat++)
+                {
+                    for (int i = 0; i < targets.Count; i++)
+                        closeClient.Send(data, data.Length, targets[i]);
+                }
+            }
+            catch
+            {
+                // Ignore UDP errors during teardown.
             }
         }
 
@@ -486,11 +762,51 @@ namespace SixArena.Multiplayer
         {
             try
             {
+                lanBroadcaster?.Close();
                 lanBroadcaster = new UdpClient { EnableBroadcast = true };
+                RefreshBroadcastTargets();
             }
             catch
             {
                 lanBroadcaster = null;
+            }
+        }
+
+        private void RefreshBroadcastTargets()
+        {
+            cachedBroadcastTargets.Clear();
+            cachedBroadcastTargets.Add(new IPEndPoint(IPAddress.Broadcast, GameConstants.LanDiscoveryPort));
+
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                        continue;
+
+                    foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork || ua.IPv4Mask == null)
+                            continue;
+
+                        byte[] ipBytes = ua.Address.GetAddressBytes();
+                        byte[] maskBytes = ua.IPv4Mask.GetAddressBytes();
+                        byte[] broadcastBytes = new byte[4];
+                        for (int i = 0; i < 4; i++)
+                            broadcastBytes[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
+
+                        var bcastAddr = new IPAddress(broadcastBytes);
+                        var ep = new IPEndPoint(bcastAddr, GameConstants.LanDiscoveryPort);
+                        if (!cachedBroadcastTargets.Contains(ep))
+                            cachedBroadcastTargets.Add(ep);
+                    }
+                }
+            }
+            catch
+            {
+                // Keep global broadcast fallback.
             }
         }
 
@@ -500,8 +816,15 @@ namespace SixArena.Multiplayer
                 return;
             try
             {
-                byte[] data = Encoding.UTF8.GetBytes($"{GameConstants.LanDiscoveryMagic}|{GameConstants.DefaultGamePort}");
-                lanBroadcaster.Send(data, data.Length, new IPEndPoint(IPAddress.Broadcast, GameConstants.LanDiscoveryPort));
+                int currentCount = Players != null ? Players.Count : 0;
+                int maxCount = Mathf.Max(1, maxRoomCapacity);
+                int wsFlag = (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.UsingWebSockets) ? 1 : 0;
+                string safeName = serverDisplayName.Replace('|', ' ');
+                string payload = $"{GameConstants.LanDiscoveryResponseMagic}|{serverListenPort}|{wsFlag}|{currentCount}|{maxCount}|{safeName}";
+                byte[] data = Encoding.UTF8.GetBytes(payload);
+
+                for (int i = 0; i < cachedBroadcastTargets.Count; i++)
+                    lanBroadcaster.Send(data, data.Length, cachedBroadcastTargets[i]);
             }
             catch
             {
@@ -511,35 +834,130 @@ namespace SixArena.Multiplayer
 
         private void PollLanDiscovery()
         {
-            if (lanListener == null)
-                return;
-            try
-            {
-                while (lanListener.Available > 0)
-                {
-                    IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-                    byte[] bytes = lanListener.Receive(ref remote);
-                    string msg = Encoding.UTF8.GetString(bytes);
-                    if (!msg.StartsWith(GameConstants.LanDiscoveryMagic, StringComparison.Ordinal))
-                        continue;
+            bool changed = false;
+            float now = Time.unscaledTime;
 
-                    string[] parts = msg.Split('|');
-                    string port = parts.Length > 1 ? parts[1] : GameConstants.DefaultGamePort.ToString();
-                    string endpoint = $"{remote.Address}:{port}";
-                    if (!discoveredEndpoints.Contains(endpoint))
-                        discoveredEndpoints.Add(endpoint);
+            if (lanListener != null)
+            {
+                try
+                {
+                    while (lanListener.Available > 0)
+                    {
+                        IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                        byte[] bytes = lanListener.Receive(ref remote);
+                        string msg = Encoding.UTF8.GetString(bytes);
+
+                        if (msg.StartsWith(GameConstants.LanDiscoveryResponseMagic, StringComparison.Ordinal))
+                        {
+                            string[] parts = msg.Split('|');
+                            ushort port = parts.Length > 1 && ushort.TryParse(parts[1], out ushort p) ? p : GameConstants.DefaultGamePort;
+                            bool ws = parts.Length <= 2 || parts[2] == "1";
+                            int curPlayers = parts.Length > 3 && int.TryParse(parts[3], out int cp) ? cp : 1;
+                            int maxPlayers = parts.Length > 4 && int.TryParse(parts[4], out int mp) ? mp : GameConstants.MaxPlayers;
+                            string sName = parts.Length > 5 ? parts[5] : "6Arena LAN";
+
+                            if (UpsertDiscoveredServer(remote.Address.ToString(), port, ws, curPlayers, maxPlayers, sName, now))
+                                changed = true;
+                        }
+                        else if (msg.StartsWith(GameConstants.LanDiscoveryCloseMagic, StringComparison.Ordinal))
+                        {
+                            string[] parts = msg.Split('|');
+                            ushort port = parts.Length > 1 && ushort.TryParse(parts[1], out ushort p) ? p : GameConstants.DefaultGamePort;
+                            if (RemoveDiscoveredServer(remote.Address.ToString(), port))
+                                changed = true;
+                        }
+                        else if (msg.StartsWith(GameConstants.LanDiscoveryProbeMagic, StringComparison.Ordinal))
+                        {
+                            if (IsServer && !launchingMatch && NetworkManager != null && NetworkManager.IsListening)
+                                BroadcastLanBeacon();
+                        }
+                        else if (msg.StartsWith(GameConstants.LanDiscoveryMagic, StringComparison.Ordinal))
+                        {
+                            string[] parts = msg.Split('|');
+                            ushort port = parts.Length > 1 && ushort.TryParse(parts[1], out ushort p) ? p : GameConstants.DefaultGamePort;
+                            if (UpsertDiscoveredServer(remote.Address.ToString(), port, true, 1, GameConstants.MaxPlayers, "6Arena LAN", now))
+                                changed = true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Non-blocking poll guard.
                 }
             }
-            catch
+
+            for (int i = discoveredServers.Count - 1; i >= 0; i--)
             {
-                // Non-blocking poll guard.
+                if (now - discoveredServers[i].LastSeenUnscaledTime > 4.5f)
+                {
+                    discoveredEndpoints.Remove(discoveredServers[i].Endpoint);
+                    discoveredServers.RemoveAt(i);
+                    changed = true;
+                }
             }
+
+            if (changed)
+                DiscoveredServersChanged?.Invoke();
+        }
+
+        private bool UpsertDiscoveredServer(string ip, ushort port, bool ws, int curPlayers, int maxPlayers, string serverName, float now)
+        {
+            string ep = $"{ip}:{port}";
+            if (!discoveredEndpoints.Contains(ep))
+                discoveredEndpoints.Add(ep);
+
+            for (int i = 0; i < discoveredServers.Count; i++)
+            {
+                DiscoveredLanServer existing = discoveredServers[i];
+                if (existing.IpAddress == ip && existing.Port == port)
+                {
+                    bool metadataChanged = existing.CurrentPlayers != curPlayers || existing.ServerName != serverName || existing.UseWebSockets != ws;
+                    existing.UseWebSockets = ws;
+                    existing.CurrentPlayers = curPlayers;
+                    existing.MaxPlayers = maxPlayers;
+                    existing.ServerName = serverName;
+                    existing.LastSeenUnscaledTime = now;
+                    return metadataChanged;
+                }
+            }
+
+            discoveredServers.Add(new DiscoveredLanServer
+            {
+                IpAddress = ip,
+                Port = port,
+                UseWebSockets = ws,
+                CurrentPlayers = curPlayers,
+                MaxPlayers = maxPlayers,
+                ServerName = serverName,
+                LastSeenUnscaledTime = now
+            });
+            return true;
+        }
+
+        private bool RemoveDiscoveredServer(string ip, ushort port)
+        {
+            string ep = $"{ip}:{port}";
+            bool removed = discoveredEndpoints.Remove(ep);
+            for (int i = discoveredServers.Count - 1; i >= 0; i--)
+            {
+                if (discoveredServers[i].IpAddress == ip && discoveredServers[i].Port == port)
+                {
+                    discoveredServers.RemoveAt(i);
+                    removed = true;
+                }
+            }
+            return removed;
+        }
+
+        private void StopLanBroadcasterOnly()
+        {
+            lanBroadcaster?.Close();
+            lanBroadcaster = null;
         }
 
         private void StopLanDiscovery()
         {
-            lanBroadcaster?.Close();
-            lanBroadcaster = null;
+            StopLanBroadcasterOnly();
             lanListener?.Close();
             lanListener = null;
         }

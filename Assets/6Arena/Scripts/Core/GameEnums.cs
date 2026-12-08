@@ -113,4 +113,15 @@ namespace SixArena.Core
         InProgress = 2,
         MatchOver = 3
     }
+
+    /// <summary>
+    /// Supported multiplayer match modes.
+    /// </summary>
+    public enum MatchMode : byte
+    {
+        BattleRoyale = 0, // Solo Battle Royale
+        TeamDeathmatch = 1,
+        BattleRoyaleDuo = 2,
+        BattleRoyaleSquad = 3
+    }
 }

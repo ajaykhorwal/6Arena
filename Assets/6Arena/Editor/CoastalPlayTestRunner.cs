@@ -11,14 +11,14 @@ namespace SixArena.Editor
 {
     /// <summary>
     /// Runs an automated Play Mode gameplay, camera, obstacle-collision, and
-    /// coastline-boundary test on Battlefield.unity using the existing TacticalSoldier prefab.
+    /// coastline-boundary test on Battlefield.unity using the realistic SciFiSoldier prefab.
     /// Does not modify saved scenes or prefabs.
     /// </summary>
     [InitializeOnLoad]
     public static class CoastalPlayTestRunner
     {
         private const string ScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
-        private const string SoldierPrefabPath = "Assets/6Arena/Prefabs/Characters/TacticalSoldier.prefab";
+        private const string SoldierPrefabPath = "Assets/6Arena/Prefabs/Characters/Realistic/SciFiSoldier.prefab";
         private const string PlayTestVersion = "CoastalPlayTest_v1";
         private const string PlayTestVersionFile = "Logs/6Arena_PlayMode_Version.txt";
         private const string PlayTestLogFile = "Logs/6Arena_PlayMode_Test.log";
@@ -255,7 +255,7 @@ namespace SixArena.Editor
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(SoldierPrefabPath);
             if (prefab == null)
             {
-                Record("SetupSoldier", false, "Missing TacticalSoldier prefab");
+                Record("SetupSoldier", false, "Missing SciFiSoldier prefab");
                 _phase = Phase.Done;
                 return;
             }

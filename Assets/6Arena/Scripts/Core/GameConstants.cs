@@ -16,9 +16,10 @@ namespace SixArena.Core
         public const string LanDiscoveryProbeMagic = "6ARENA_LAN_PROBE_V1";
         public const string LanDiscoveryCloseMagic = "6ARENA_LAN_CLOSE_V1";
         public const string WebSocketPath = "/6arena";
-        public const int MinPlayers = 6;
-        public const int MaxPlayers = 6;
-        public const int RequiredReadyPlayers = 6;
+        public const int MinPlayers = 2;
+        public const int ClassicRoomPlayers = 6;
+        public const int MaxPlayers = 12;
+        public const int RequiredReadyPlayers = ClassicRoomPlayers;
         public const int ServerSimulationTickRate = 60;
         public const int ServerSnapshotSendRate = 60;
         public const float MaxLagCompensationSeconds = 0.25f;
@@ -27,6 +28,8 @@ namespace SixArena.Core
 
         // Match Defaults
         public const float DefaultMatchDurationSeconds = 600f;
+        public const float TdmMatchDurationSeconds = 180f;
+        public const float TdmRespawnDelaySeconds = 3.0f;
         public const float PreMatchCountdownSeconds = 5.0f;
         public const float KillcamDurationSeconds = 4.0f;
 
@@ -34,6 +37,7 @@ namespace SixArena.Core
         public const string SceneMainMenu = "MainMenu";
         public const string SceneLobby = "Lobby";
         public const string SceneBattlefield = "Battlefield";
+        public const string SceneBRIsland = "BRIsland";
         public const string SceneTraining = "Training";
 
         // Layer Names

@@ -29,7 +29,7 @@ namespace SixArena.Multiplayer
             new SafeZonePhaseConfig { waitSeconds = 30f, shrinkSeconds = 24f, targetRadius = 50f, damagePerSecond = 5f },
             new SafeZonePhaseConfig { waitSeconds = 25f, shrinkSeconds = 20f, targetRadius = 28f, damagePerSecond = 10f },
             new SafeZonePhaseConfig { waitSeconds = 20f, shrinkSeconds = 18f, targetRadius = 12f, damagePerSecond = 18f },
-            new SafeZonePhaseConfig { waitSeconds = 15f, shrinkSeconds = 15f, targetRadius = 4f, damagePerSecond = 30f }
+            new SafeZonePhaseConfig { waitSeconds = 15f, shrinkSeconds = 15f, targetRadius = 0f, damagePerSecond = 30f }
         };
 
         public readonly NetworkVariable<Vector3> NetCurrentCenter = new NetworkVariable<Vector3>();
@@ -39,6 +39,7 @@ namespace SixArena.Multiplayer
         public readonly NetworkVariable<int> NetPhaseIndex = new NetworkVariable<int>(0);
         public readonly NetworkVariable<float> NetPhaseTimer = new NetworkVariable<float>(40f);
         public readonly NetworkVariable<bool> NetIsShrinking = new NetworkVariable<bool>(false);
+        public readonly NetworkVariable<bool> NetZoneEnabled = new NetworkVariable<bool>(false);
 
         private Vector3 localCurrentCenter = new Vector3(110f, 0f, 110f);
         private float localCurrentRadius = 110f;
@@ -53,6 +54,7 @@ namespace SixArena.Multiplayer
         private float shrinkStartRadius;
         private float damageTickAccumulator;
         private bool zoneActive;
+        private CharacterHealth cachedOfflineLocalHealth;
 
         public static ZoneManager Instance { get; private set; }
         public event Action<int, bool> ZonePhaseChanged;
@@ -68,7 +70,7 @@ namespace SixArena.Multiplayer
         public float CurrentDamagePerSecond => (phases != null && phases.Length > 0)
             ? phases[Mathf.Clamp(PhaseIndex, 0, phases.Length - 1)].damagePerSecond
             : 0f;
-        public bool IsZoneActive => zoneActive || IsSpawned;
+        public bool IsZoneActive => offlineMode ? zoneActive : (IsSpawned && NetZoneEnabled.Value);
 
         private void Awake()
         {
@@ -79,8 +81,28 @@ namespace SixArena.Multiplayer
         {
             base.OnNetworkSpawn();
             offlineMode = false;
-            if (IsServer && UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == Core.GameConstants.SceneBattlefield)
-                InitializeZone();
+            if (IsServer)
+            {
+                bool isTdm = (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch) ||
+                    (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.ActiveMatchMode == Core.MatchMode.TeamDeathmatch);
+                if (isTdm)
+                    DisableZoneServer();
+                else if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == Core.GameConstants.SceneBattlefield)
+                    InitializeZone();
+            }
+        }
+
+        public void DisableZoneServer()
+        {
+            offlineMode = false;
+            zoneActive = false;
+            localIsShrinking = false;
+            localCurrentRadius = 0f;
+            if (IsServer && IsSpawned)
+            {
+                NetZoneEnabled.Value = false;
+                NetIsShrinking.Value = false;
+            }
         }
 
         public void InitializeZone()
@@ -95,11 +117,15 @@ namespace SixArena.Multiplayer
             localIsShrinking = false;
             localPhaseTimer = phases[0].waitSeconds;
 
-            NetCurrentCenter.Value = initialCenter;
-            NetCurrentRadius.Value = initialRadius;
-            NetPhaseIndex.Value = 0;
-            NetIsShrinking.Value = false;
-            NetPhaseTimer.Value = phases[0].waitSeconds;
+            if (IsSpawned)
+            {
+                NetZoneEnabled.Value = true;
+                NetCurrentCenter.Value = initialCenter;
+                NetCurrentRadius.Value = initialRadius;
+                NetPhaseIndex.Value = 0;
+                NetIsShrinking.Value = false;
+                NetPhaseTimer.Value = phases[0].waitSeconds;
+            }
             ChooseNextCenter(initialCenter, initialRadius, phases[0].targetRadius);
             zoneActive = true;
             ZonePhaseChanged?.Invoke(0, false);
@@ -125,6 +151,10 @@ namespace SixArena.Multiplayer
         {
             bool runSimulation = offlineMode || IsServer;
             if (!runSimulation || !zoneActive || phases == null || phases.Length == 0)
+                return;
+            if (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch)
+                return;
+            if (!offlineMode && IsSpawned && !NetZoneEnabled.Value)
                 return;
 
             int idx = Mathf.Clamp(localPhaseIndex, 0, phases.Length - 1);
@@ -195,21 +225,26 @@ namespace SixArena.Multiplayer
 
             if (offlineMode)
             {
-                CharacterOwnership[] allPlayers = FindObjectsByType<CharacterOwnership>(FindObjectsSortMode.None);
-                foreach (CharacterOwnership player in allPlayers)
+                if (cachedOfflineLocalHealth == null)
                 {
-                    if (!player.IsLocallyOwned)
-                        continue;
+                    CharacterOwnership[] allPlayers = FindObjectsByType<CharacterOwnership>(FindObjectsSortMode.None);
+                    foreach (CharacterOwnership player in allPlayers)
+                    {
+                        if (player.IsLocallyOwned)
+                        {
+                            cachedOfflineLocalHealth = player.GetComponent<CharacterHealth>();
+                            break;
+                        }
+                    }
+                }
 
-                    CharacterHealth health = player.GetComponent<CharacterHealth>();
-                    if (health == null || health.IsDead)
-                        continue;
-
-                    Vector3 p = player.transform.position;
+                if (cachedOfflineLocalHealth != null && !cachedOfflineLocalHealth.IsDead)
+                {
+                    Vector3 p = cachedOfflineLocalHealth.transform.position;
                     float dx = p.x - center.x;
                     float dz = p.z - center.z;
-                    if (dx * dx + dz * dz > radius * radius)
-                        health.ApplyDamage(dps, 1.0f, ulong.MaxValue);
+                    if (radius <= 0.01f || dx * dx + dz * dz > radius * radius)
+                        cachedOfflineLocalHealth.ApplyDamage(dps, 1.0f, ulong.MaxValue);
                 }
                 return;
             }
@@ -229,7 +264,7 @@ namespace SixArena.Multiplayer
                     Vector3 p = client.PlayerObject.transform.position;
                     float dx = p.x - center.x;
                     float dz = p.z - center.z;
-                    if (dx * dx + dz * dz > radius * radius)
+                    if (radius <= 0.01f || dx * dx + dz * dz > radius * radius)
                     {
                         if (health.ApplyDamage(dps, 1.0f, ulong.MaxValue) && health.IsDead)
                             ServerZoneEliminated?.Invoke(client.ClientId);
@@ -253,8 +288,12 @@ namespace SixArena.Multiplayer
 
         public bool IsPositionInSafeZone(Vector3 worldPos)
         {
+            if (!IsZoneActive)
+                return true;
             Vector3 c = CurrentCenter;
             float r = CurrentRadius;
+            if (r <= 0.01f)
+                return false;
             float dx = worldPos.x - c.x;
             float dz = worldPos.z - c.z;
             return dx * dx + dz * dz <= r * r;

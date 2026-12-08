@@ -47,11 +47,13 @@ namespace SixArena.Multiplayer
         public event Action<MatchPhase> PhaseChanged;
         public MatchPhase CurrentPhase { get; private set; } = MatchPhase.Lobby;
         public bool IsTrainingLaunch { get; private set; }
+        private bool returningToLobby;
 
         private void Awake()
         {
             if (Instance != null && Instance != this)
             {
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -88,7 +90,7 @@ namespace SixArena.Multiplayer
             List<ulong> clientsCompleted,
             List<ulong> clientsTimedOut)
         {
-            if (sceneName != GameConstants.SceneBattlefield)
+            if (sceneName != GameConstants.SceneBattlefield && sceneName != GameConstants.SceneBRIsland)
                 return;
 
             if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && MatchManager.Instance == null && matchSystemsPrefab != null)
@@ -189,7 +191,18 @@ namespace SixArena.Multiplayer
 
         public void ReturnToLobby()
         {
+            if (returningToLobby)
+                return;
+            returningToLobby = true;
             IsTrainingLaunch = false;
+            StartCoroutine(ReturnToLobbyDeferredRoutine());
+        }
+
+        private System.Collections.IEnumerator ReturnToLobbyDeferredRoutine()
+        {
+            // Wait one frame so any calling NGO RPC handler finishes cleanly before Shutdown
+            yield return null;
+
             if (NetworkSessionManager.Instance != null)
             {
                 if (NetworkSessionManager.Instance.IsServer)
@@ -197,9 +210,17 @@ namespace SixArena.Multiplayer
                 NetworkSessionManager.Instance.ShutdownSession();
             }
 
+            float waitElapsed = 0f;
+            while (NetworkManager.Singleton != null && NetworkManager.Singleton.ShutdownInProgress && waitElapsed < 0.75f)
+            {
+                waitElapsed += Time.unscaledDeltaTime;
+                yield return null;
+            }
+
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             SetMatchPhase(MatchPhase.Lobby);
+            returningToLobby = false;
             SceneManager.LoadScene(GameConstants.SceneMainMenu, LoadSceneMode.Single);
         }
     }

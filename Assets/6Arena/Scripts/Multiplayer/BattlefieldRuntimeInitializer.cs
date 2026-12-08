@@ -32,20 +32,27 @@ namespace SixArena.Multiplayer
                 return;
 
             bool isBattlefield = scene.name == GameConstants.SceneBattlefield;
-            bool isGameplayScene = isBattlefield || scene.name == "CharacterTest";
+            bool isBrIsland = scene.name == GameConstants.SceneBRIsland;
+            bool isGameplayScene = isBattlefield || isBrIsland || scene.name == "CharacterTest";
             if (!isGameplayScene)
                 return;
 
             bool isNetworked = NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening;
             bool isTrainingLaunch = GameManager.Instance != null && GameManager.Instance.IsTrainingLaunch;
 
-            if (isBattlefield && (isNetworked || isTrainingLaunch))
-                DisablePreviewCamera();
+            if (isBattlefield || isBrIsland)
+                DisablePreviewCameras();
 
             if (isBattlefield && !isNetworked && isTrainingLaunch)
                 SpawnTrainingPlayerFromLobby();
 
-            if (isBattlefield && !isNetworked && ZoneManager.Instance == null)
+            if (!isNetworked && (isBattlefield || isBrIsland || scene.name == "CharacterTest"))
+            {
+                ResolveSpawnPoint(out Vector3 playerPos, out _);
+                SmartTrainingBot.SpawnSmartBotSquad(playerPos, GameManager.Instance != null ? GameManager.Instance.RegisteredCharacterPrefabs : null);
+            }
+
+            if ((isBattlefield || isBrIsland) && !isNetworked && ZoneManager.Instance == null)
             {
                 var zoneGo = new GameObject("TrainingZoneSystem");
                 ZoneManager zm = zoneGo.AddComponent<ZoneManager>();
@@ -60,9 +67,15 @@ namespace SixArena.Multiplayer
             }
         }
 
-        private static void DisablePreviewCamera()
+        private static void DisablePreviewCameras()
         {
-            GameObject preview = GameObject.Find("BattlefieldPreviewCamera");
+            DisablePreviewCamera("BattlefieldPreviewCamera");
+            DisablePreviewCamera("BRIslandPreviewCamera");
+        }
+
+        private static void DisablePreviewCamera(string objectName)
+        {
+            GameObject preview = GameObject.Find(objectName);
             if (preview == null)
                 return;
 
@@ -116,7 +129,9 @@ namespace SixArena.Multiplayer
 
             WeaponController wc = player.GetComponent<WeaponController>();
             if (wc != null)
+            {
                 wc.ConfigureMatchLoadout(settings.selectedPrimaryWeaponId, settings.selectedSecondaryWeaponId, notifyNetwork: false);
+            }
         }
 
         private static void ResolveSpawnPoint(out Vector3 pos, out Quaternion rot)

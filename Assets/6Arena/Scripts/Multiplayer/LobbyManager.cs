@@ -22,6 +22,7 @@ namespace SixArena.Multiplayer
         public byte CharacterIndex;
         public byte PrimaryWeaponId;
         public byte SecondaryWeaponId;
+        public byte TeamId;
         public bool IsReady;
 
         public string PlayerName
@@ -66,6 +67,7 @@ namespace SixArena.Multiplayer
             serializer.SerializeValue(ref CharacterIndex);
             serializer.SerializeValue(ref PrimaryWeaponId);
             serializer.SerializeValue(ref SecondaryWeaponId);
+            serializer.SerializeValue(ref TeamId);
             serializer.SerializeValue(ref IsReady);
         }
 
@@ -79,6 +81,7 @@ namespace SixArena.Multiplayer
             CharacterIndex == other.CharacterIndex &&
             PrimaryWeaponId == other.PrimaryWeaponId &&
             SecondaryWeaponId == other.SecondaryWeaponId &&
+            TeamId == other.TeamId &&
             IsReady == other.IsReady;
     }
 
@@ -103,13 +106,15 @@ namespace SixArena.Multiplayer
     public sealed class LobbyManager : NetworkBehaviour
     {
         [SerializeField] private float countdownSeconds = 5f;
-        [SerializeField] private int minPlayersToStart = GameConstants.RequiredReadyPlayers;
-        [SerializeField] private int maxRoomCapacity = GameConstants.MaxPlayers;
+        [SerializeField] private int maxRoomCapacity = GameConstants.ClassicRoomPlayers;
 
-        public NetworkList<LobbyPlayerState> Players { get; private set; }
+        public NetworkList<LobbyPlayerState> Players { get; private set; } = new NetworkList<LobbyPlayerState>();
         public readonly NetworkVariable<bool> CountdownActive = new NetworkVariable<bool>(false);
         public readonly NetworkVariable<float> CountdownRemaining = new NetworkVariable<float>(0f);
-        public readonly NetworkVariable<int> RoomCapacity = new NetworkVariable<int>(GameConstants.MaxPlayers);
+        public readonly NetworkVariable<int> RoomCapacity = new NetworkVariable<int>(GameConstants.ClassicRoomPlayers);
+        public readonly NetworkVariable<byte> NetMatchMode = new NetworkVariable<byte>((byte)MatchMode.BattleRoyale);
+
+        public MatchMode SelectedMatchMode => (MatchMode)NetMatchMode.Value;
 
         private UdpClient lanBroadcaster;
         private UdpClient lanListener;
@@ -120,9 +125,11 @@ namespace SixArena.Multiplayer
         private readonly List<DiscoveredLanServer> discoveredServers = new List<DiscoveredLanServer>();
         private readonly List<IPEndPoint> cachedBroadcastTargets = new List<IPEndPoint>();
         private bool launchingMatch;
+        private int selectedRoomCapacity = GameConstants.ClassicRoomPlayers;
 
         public static LobbyManager Instance { get; private set; }
-        public int RequiredPlayersToStart => Mathf.Max(1, minPlayersToStart);
+        public int SelectedRoomCapacity => IsSpawned ? RoomCapacity.Value : selectedRoomCapacity;
+        public int RequiredPlayersToStart => IsSpawned ? Mathf.Max(GameConstants.MinPlayers, RoomCapacity.Value) : Mathf.Max(GameConstants.MinPlayers, selectedRoomCapacity);
         public IReadOnlyList<string> DiscoveredServers => discoveredEndpoints;
         public IReadOnlyList<DiscoveredLanServer> DiscoveredLanServers => discoveredServers;
 
@@ -138,7 +145,6 @@ namespace SixArena.Multiplayer
                 return;
             }
             Instance = this;
-            Players = new NetworkList<LobbyPlayerState>();
         }
 
         private void OnEnable()
@@ -163,14 +169,12 @@ namespace SixArena.Multiplayer
         {
             if (IsServer)
                 BroadcastLanCloseStatic(serverListenPort);
+
             StopLanDiscovery();
-            if (Players != null)
-            {
-                Players.Dispose();
-                Players = null;
-            }
+
             if (Instance == this)
                 Instance = null;
+
             base.OnDestroy();
         }
 
@@ -192,12 +196,18 @@ namespace SixArena.Multiplayer
         {
             base.OnNetworkSpawn();
             launchingMatch = false;
+            NetMatchMode.OnValueChanged += HandleMatchModeChanged;
             if (Players != null)
                 Players.OnListChanged += HandlePlayersListChanged;
 
             if (IsServer)
             {
+                maxRoomCapacity = NetworkSessionManager.Instance != null
+                    ? NetworkSessionManager.Instance.MaxConnectedPlayers
+                    : selectedRoomCapacity;
+                selectedRoomCapacity = maxRoomCapacity;
                 RoomCapacity.Value = maxRoomCapacity;
+                NetworkSessionManager.Instance?.ConfigureMaxPlayers(maxRoomCapacity);
                 NetworkManager.OnClientConnectedCallback += OnServerClientConnected;
                 NetworkManager.OnClientDisconnectCallback += OnServerClientDisconnected;
 
@@ -222,6 +232,7 @@ namespace SixArena.Multiplayer
 
         public override void OnNetworkDespawn()
         {
+            NetMatchMode.OnValueChanged -= HandleMatchModeChanged;
             if (Players != null)
                 Players.OnListChanged -= HandlePlayersListChanged;
 
@@ -233,6 +244,11 @@ namespace SixArena.Multiplayer
 
             StopLanBroadcasterOnly();
             base.OnNetworkDespawn();
+        }
+
+        private void HandleMatchModeChanged(byte _, byte __)
+        {
+            LobbyUpdated?.Invoke();
         }
 
         private void HandlePlayersListChanged(NetworkListEvent<LobbyPlayerState> _)
@@ -329,6 +345,8 @@ namespace SixArena.Multiplayer
 
             serverDisplayName = string.IsNullOrWhiteSpace(s.playerName) ? "6Arena Host" : $"{s.playerName.Trim()}'s Room";
             serverListenPort = port == 0 ? GameConstants.DefaultGamePort : port;
+            maxRoomCapacity = selectedRoomCapacity;
+            NetworkSessionManager.Instance.ConfigureMaxPlayers(maxRoomCapacity);
 
             bool ok = NetworkSessionManager.Instance.StartHostSession("0.0.0.0", serverListenPort, s.playerName, (byte)s.selectedCharacterIndex);
             if (ok)
@@ -444,7 +462,7 @@ namespace SixArena.Multiplayer
         {
             if (!IsSpawned)
             {
-                StatusMessageChanged?.Invoke("First click 'HOST 6P ROOM' (PC 1) or 'JOIN ROOM (IP)' (PCs 2-6) before clicking READY.");
+                StatusMessageChanged?.Invoke("Create or join a custom room before clicking READY.");
                 return;
             }
 
@@ -473,11 +491,145 @@ namespace SixArena.Multiplayer
             SyncLocalProfileAndLoadoutToServer();
         }
 
+        public void ToggleMatchMode()
+        {
+            if (!IsSpawned || !IsServer)
+            {
+                StatusMessageChanged?.Invoke("Only the Host can switch between Battle Royale and TDM 3v3.");
+                return;
+            }
+
+            MatchMode next;
+            if (RoomCapacity.Value >= GameConstants.MaxPlayers)
+            {
+                next = SelectedMatchMode switch
+                {
+                    MatchMode.BattleRoyale => MatchMode.BattleRoyaleDuo,
+                    MatchMode.BattleRoyaleDuo => MatchMode.BattleRoyaleSquad,
+                    _ => MatchMode.BattleRoyale
+                };
+            }
+            else
+            {
+                next = SelectedMatchMode == MatchMode.TeamDeathmatch
+                    ? MatchMode.BattleRoyale
+                    : MatchMode.TeamDeathmatch;
+            }
+            NetMatchMode.Value = (byte)next;
+            AssignTeamsForCurrentMode();
+            StatusMessageChanged?.Invoke($"Room mode: {GetMatchModeDisplayName(next)} | Map: {(RoomCapacity.Value >= GameConstants.MaxPlayers ? "BR Island" : "Classic Battlefield")}");
+            LobbyUpdated?.Invoke();
+        }
+
+        public bool SelectRoomCapacity(int requestedCapacity)
+        {
+            if (IsSpawned && !IsServer)
+                return false;
+
+            int capacity = requestedCapacity >= GameConstants.MaxPlayers
+                ? GameConstants.MaxPlayers
+                : GameConstants.ClassicRoomPlayers;
+            if (IsSpawned && Players != null && Players.Count > capacity)
+            {
+                StatusMessageChanged?.Invoke($"Cannot reduce room to {capacity}; {Players.Count} players are already connected.");
+                return false;
+            }
+
+            selectedRoomCapacity = capacity;
+            maxRoomCapacity = capacity;
+            NetworkSessionManager.Instance?.ConfigureMaxPlayers(capacity);
+            if (SelectedMatchMode == MatchMode.TeamDeathmatch && capacity >= GameConstants.MaxPlayers ||
+                capacity == GameConstants.ClassicRoomPlayers &&
+                (SelectedMatchMode == MatchMode.BattleRoyaleDuo || SelectedMatchMode == MatchMode.BattleRoyaleSquad))
+                NetMatchMode.Value = (byte)MatchMode.BattleRoyale;
+            if (IsSpawned && IsServer)
+            {
+                RoomCapacity.Value = capacity;
+                AssignTeamsForCurrentMode();
+            }
+            StatusMessageChanged?.Invoke($"Custom room set to {capacity} players on {(capacity == GameConstants.MaxPlayers ? "BR Island" : "Classic Battlefield")}.");
+            LobbyUpdated?.Invoke();
+            return true;
+        }
+
+        public static string GetMatchModeDisplayName(MatchMode mode) => mode switch
+        {
+            MatchMode.TeamDeathmatch => "TDM 3v3",
+            MatchMode.BattleRoyaleDuo => "BR DUO",
+            MatchMode.BattleRoyaleSquad => "BR SQUAD",
+            _ => "BR SOLO"
+        };
+
+        private void AssignTeamsForCurrentMode()
+        {
+            if (!IsServer || Players == null)
+                return;
+            int teamSize = SelectedMatchMode switch
+            {
+                MatchMode.TeamDeathmatch => 3,
+                MatchMode.BattleRoyaleDuo => 2,
+                MatchMode.BattleRoyaleSquad => 4,
+                _ => 1
+            };
+            for (int i = 0; i < Players.Count; i++)
+            {
+                LobbyPlayerState updated = Players[i];
+                updated.TeamId = SelectedMatchMode == MatchMode.TeamDeathmatch
+                    ? (byte)(i % 2)
+                    : (byte)(i / teamSize);
+                Players[i] = updated;
+                if (NetworkSessionManager.Instance != null &&
+                    NetworkSessionManager.Instance.ActiveSessions.TryGetValue(updated.ClientId, out ConnectedPlayerSession session))
+                    session.teamId = updated.TeamId;
+            }
+        }
+
+        public void SwitchTeam()
+        {
+            if (!IsSpawned || SelectedMatchMode != MatchMode.TeamDeathmatch)
+                return;
+            SwitchTeamRpc();
+        }
+
+        [Rpc(SendTo.Server)]
+        private void SwitchTeamRpc(RpcParams rpcParams = default)
+        {
+            if (SelectedMatchMode != MatchMode.TeamDeathmatch || Players == null)
+                return;
+
+            ulong sender = rpcParams.Receive.SenderClientId;
+            int senderIdx = -1;
+            int team0Count = 0;
+            int team1Count = 0;
+            for (int i = 0; i < Players.Count; i++)
+            {
+                if (Players[i].ClientId == sender)
+                    senderIdx = i;
+                if (Players[i].TeamId == 0) team0Count++;
+                else team1Count++;
+            }
+
+            if (senderIdx < 0)
+                return;
+
+            LobbyPlayerState cur = Players[senderIdx];
+            byte targetTeam = cur.TeamId == 0 ? (byte)1 : (byte)0;
+            int targetCount = targetTeam == 0 ? team0Count : team1Count;
+            if (targetCount >= 3)
+            {
+                StatusMessageChanged?.Invoke("Target team already has 3/3 players.");
+                return;
+            }
+
+            cur.TeamId = targetTeam;
+            Players[senderIdx] = cur;
+        }
+
         public void HostStartMatch()
         {
             if (!IsSpawned)
             {
-                StatusMessageChanged?.Invoke("Host or Join a 6-Player Room first.");
+                StatusMessageChanged?.Invoke("Host or join a custom room first.");
                 return;
             }
 
@@ -531,7 +683,7 @@ namespace SixArena.Multiplayer
 
             CountdownRemaining.Value = countdownSeconds;
             CountdownActive.Value = true;
-            StatusMessageChanged?.Invoke($"All {Players.Count} players READY! Deploying to Battlefield...");
+            StatusMessageChanged?.Invoke($"All {Players.Count} players READY! Deploying to {(RoomCapacity.Value >= GameConstants.MaxPlayers ? "BR Island" : "Classic Battlefield")}...");
             LobbyUpdated?.Invoke();
         }
 
@@ -606,7 +758,7 @@ namespace SixArena.Multiplayer
             {
                 CountdownRemaining.Value = countdownSeconds;
                 CountdownActive.Value = true;
-                StatusMessageChanged?.Invoke("6/6 Players READY! Match starting...");
+                StatusMessageChanged?.Invoke($"{Players.Count}/{RequiredPlayersToStart} Players READY! Match starting...");
             }
         }
 
@@ -642,6 +794,34 @@ namespace SixArena.Multiplayer
                 secondaryWeapon = (byte)session.secondaryWeaponId;
             }
 
+            int slotIndex = Players != null ? Players.Count : 0;
+            byte assignedTeam = (byte)slotIndex;
+            bool alreadyInRoom = false;
+            if (Players != null)
+            {
+                for (int i = 0; i < Players.Count; i++)
+                {
+                    if (Players[i].ClientId == clientId)
+                    {
+                        assignedTeam = Players[i].TeamId;
+                        slotIndex = i;
+                        alreadyInRoom = true;
+                        break;
+                    }
+                }
+            }
+            int teamSize = SelectedMatchMode switch
+            {
+                MatchMode.TeamDeathmatch => 2,
+                MatchMode.BattleRoyaleDuo => 2,
+                MatchMode.BattleRoyaleSquad => 4,
+                _ => 1
+            };
+            if (!alreadyInRoom)
+                assignedTeam = SelectedMatchMode == MatchMode.TeamDeathmatch
+                    ? (byte)(slotIndex % 2)
+                    : (byte)(slotIndex / teamSize);
+
             var entry = new LobbyPlayerState
             {
                 ClientId = clientId,
@@ -649,6 +829,7 @@ namespace SixArena.Multiplayer
                 CharacterIndex = charIdx,
                 PrimaryWeaponId = primaryWeapon,
                 SecondaryWeaponId = secondaryWeapon,
+                TeamId = assignedTeam,
                 IsReady = false
             };
 
@@ -667,14 +848,33 @@ namespace SixArena.Multiplayer
         {
             BroadcastLanCloseStatic(serverListenPort);
             StopLanDiscovery();
+
+            if (NetworkSessionManager.Instance != null)
+            {
+                NetworkSessionManager.Instance.ActiveMatchMode = SelectedMatchMode;
+                NetworkSessionManager.Instance.ActiveRoomCapacity = RoomCapacity.Value;
+                if (Players != null)
+                {
+                    for (int i = 0; i < Players.Count; i++)
+                    {
+                        if (NetworkSessionManager.Instance.ActiveSessions.TryGetValue(Players[i].ClientId, out ConnectedPlayerSession s))
+                            s.teamId = Players[i].TeamId;
+                    }
+                }
+            }
+
             if (GameManager.Instance != null)
             {
                 GameManager.Instance.SetMatchPhase(MatchPhase.InProgress);
-                GameManager.Instance.LoadSceneAuthoritative(GameConstants.SceneBattlefield);
+                GameManager.Instance.LoadSceneAuthoritative(RoomCapacity.Value >= GameConstants.MaxPlayers
+                    ? GameConstants.SceneBRIsland
+                    : GameConstants.SceneBattlefield);
             }
             else if (NetworkManager != null && NetworkManager.SceneManager != null)
             {
-                NetworkManager.SceneManager.LoadScene(GameConstants.SceneBattlefield, UnityEngine.SceneManagement.LoadSceneMode.Single);
+                NetworkManager.SceneManager.LoadScene(RoomCapacity.Value >= GameConstants.MaxPlayers
+                    ? GameConstants.SceneBRIsland
+                    : GameConstants.SceneBattlefield, UnityEngine.SceneManagement.LoadSceneMode.Single);
             }
         }
 
@@ -817,7 +1017,7 @@ namespace SixArena.Multiplayer
             try
             {
                 int currentCount = Players != null ? Players.Count : 0;
-                int maxCount = Mathf.Max(1, maxRoomCapacity);
+            int maxCount = Mathf.Max(GameConstants.ClassicRoomPlayers, IsServer && IsSpawned ? RoomCapacity.Value : maxRoomCapacity);
                 int wsFlag = (NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.UsingWebSockets) ? 1 : 0;
                 string safeName = serverDisplayName.Replace('|', ' ');
                 string payload = $"{GameConstants.LanDiscoveryResponseMagic}|{serverListenPort}|{wsFlag}|{currentCount}|{maxCount}|{safeName}";
@@ -841,7 +1041,8 @@ namespace SixArena.Multiplayer
             {
                 try
                 {
-                    while (lanListener.Available > 0)
+                    int packetBudget = 0;
+                    while (lanListener.Available > 0 && packetBudget++ < 64)
                     {
                         IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
                         byte[] bytes = lanListener.Receive(ref remote);

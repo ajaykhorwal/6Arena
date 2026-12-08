@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
+using SixArena.Audio;
 using SixArena.Combat;
 using SixArena.Core;
 using SixArena.Movement;
@@ -18,7 +20,8 @@ namespace SixArena.UI
         WeaponLoadout = 1,
         Lobby = 2,
         Profile = 3,
-        MatchHistory = 4
+        MatchHistory = 4,
+        Settings = 5
     }
 
     /// <summary>
@@ -36,6 +39,7 @@ namespace SixArena.UI
         [SerializeField] private GameObject lobbyPanel;
         [SerializeField] private GameObject profilePanel;
         [SerializeField] private GameObject matchHistoryPanel;
+        [SerializeField] private GameObject settingsPanel;
 
         [Header("3D Showcase Stage")]
         [SerializeField] private Transform showcaseStageTransform;
@@ -81,7 +85,23 @@ namespace SixArena.UI
         [SerializeField] private Text matchHistoryLabel;
         [SerializeField] private InputField joinIpInput;
         [SerializeField] private InputField playerNameInput;
+        [SerializeField] private Button modeButton;
+        [SerializeField] private Text modeButtonLabel;
+        [SerializeField] private Button switchTeamButton;
+        private Button roomCapacityButton;
 
+        [Header("Settings UI")]
+        [SerializeField] private Slider mouseSensSlider;
+        [SerializeField] private Slider adsSensSlider;
+        [SerializeField] private Slider masterVolSlider;
+        [SerializeField] private Slider musicVolSlider;
+        [SerializeField] private Text sensValueLabel;
+        [SerializeField] private Text adsSensValueLabel;
+        [SerializeField] private Text masterVolValueLabel;
+        [SerializeField] private Text musicVolValueLabel;
+        [SerializeField] private Text defaultViewBtnLabel;
+        [SerializeField] private Text invertYBtnLabel;
+        [SerializeField] private Text qualityBtnLabel;
         private GameObject activePreviewModel;
         private MenuPreviewPoseRig activePreviewPoseRig;
         private GameObject activeWeaponPreview;
@@ -89,6 +109,7 @@ namespace SixArena.UI
         private float nextLanBannerRefreshTime;
         private string selectedDiscoveredEndpoint = string.Empty;
         private bool suppressDropdownCallback;
+        private bool suppressSettingsCallbacks;
         private bool preserveStatusMessage;
 
         private static readonly string[] CharacterBios =
@@ -107,6 +128,77 @@ namespace SixArena.UI
         private void Awake()
         {
             ApplyModernUiFont();
+            BuildCustomRoomControls();
+            ShowScreen(MainMenuScreen.CharacterSelect);
+        }
+
+        private void BuildCustomRoomControls()
+        {
+            if (lobbyPanel == null)
+                return;
+            Transform card = lobbyPanel.transform.Find("LobbyRightCard");
+            if (card == null)
+                return;
+
+            if (lobbyStatusLabel != null)
+            {
+                RectTransform statusRect = lobbyStatusLabel.GetComponent<RectTransform>();
+                statusRect.anchorMin = new Vector2(0.67f, 0.395f);
+                statusRect.anchorMax = new Vector2(0.97f, 0.44f);
+                statusRect.offsetMin = Vector2.zero;
+                statusRect.offsetMax = Vector2.zero;
+                lobbyStatusLabel.fontSize = 12;
+            }
+
+            roomCapacityButton = CreateRoomSetupButton(card, "RoomCapacityButton", "ROOM SIZE: 6  |  CLASSIC MAP",
+                new Vector2(0.03f, 0.395f), new Vector2(0.32f, 0.44f));
+            roomCapacityButton.onClick.AddListener(OnCycleRoomCapacityClicked);
+
+            Text[] labels = card.GetComponentsInChildren<Text>(true);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                if (labels[i] != null && labels[i].text.StartsWith("6-PLAYER LAN MATCH LOBBY", StringComparison.OrdinalIgnoreCase))
+                {
+                    labels[i].text = "CUSTOM ROOM  •  6-PLAYER CLASSIC / 12-PLAYER BR ISLAND";
+                    break;
+                }
+            }
+        }
+
+        private static Button CreateRoomSetupButton(Transform parent, string name, string label, Vector2 anchorMin, Vector2 anchorMax)
+        {
+            Transform existing = parent.Find(name);
+            GameObject buttonObject = existing != null ? existing.gameObject : new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button));
+            if (existing == null)
+                buttonObject.transform.SetParent(parent, false);
+            RectTransform rect = buttonObject.GetComponent<RectTransform>();
+            rect.anchorMin = anchorMin;
+            rect.anchorMax = anchorMax;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            Image image = buttonObject.GetComponent<Image>();
+            image.color = new Color(0.09f, 0.19f, 0.34f, 0.98f);
+            Button button = buttonObject.GetComponent<Button>();
+            button.targetGraphic = image;
+
+            Transform existingLabel = buttonObject.transform.Find("Label");
+            GameObject labelObject = existingLabel != null ? existingLabel.gameObject : new GameObject("Label", typeof(RectTransform), typeof(Text));
+            if (existingLabel == null)
+                labelObject.transform.SetParent(buttonObject.transform, false);
+            RectTransform labelRect = labelObject.GetComponent<RectTransform>();
+            labelRect.anchorMin = new Vector2(0.03f, 0.04f);
+            labelRect.anchorMax = new Vector2(0.97f, 0.96f);
+            labelRect.offsetMin = Vector2.zero;
+            labelRect.offsetMax = Vector2.zero;
+            Text text = labelObject.GetComponent<Text>();
+            text.text = label;
+            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            text.fontSize = 13;
+            text.fontStyle = FontStyle.Bold;
+            text.alignment = TextAnchor.MiddleCenter;
+            text.color = Color.white;
+            text.resizeTextForBestFit = true;
+            return button;
         }
 
         private void ApplyModernUiFont()
@@ -156,6 +248,18 @@ namespace SixArena.UI
             if (hostedGamesDropdown != null)
                 hostedGamesDropdown.onValueChanged.AddListener(OnHostedGameSelected);
 
+            if (mouseSensSlider != null) mouseSensSlider.onValueChanged.AddListener(OnSettingsSliderChanged);
+            if (adsSensSlider != null) adsSensSlider.onValueChanged.AddListener(OnSettingsSliderChanged);
+            if (masterVolSlider != null) masterVolSlider.onValueChanged.AddListener(OnSettingsSliderChanged);
+            if (musicVolSlider != null) musicVolSlider.onValueChanged.AddListener(OnSettingsSliderChanged);
+
+            if (LobbyMusicPlayer.Instance == null)
+            {
+                var musicGo = new GameObject("LobbyMusicPlayer_Runtime");
+                musicGo.AddComponent<LobbyMusicPlayer>();
+            }
+
+            RefreshSettingsUi();
             RefreshLanBannerAndDiscovery();
         }
 
@@ -168,7 +272,10 @@ namespace SixArena.UI
                 weaponShowcasePivot.Rotate(Vector3.up, 28f * Time.deltaTime, Space.World);
 
             if (LobbyManager.Instance != null && LobbyManager.Instance.CountdownActive.Value && lobbyStatusLabel != null)
-                lobbyStatusLabel.text = $"ALL {LobbyManager.Instance.Players.Count} PLAYERS READY! DROPPING INTO BATTLEFIELD IN {LobbyManager.Instance.CountdownRemaining.Value:0.0}s...";
+            {
+                string map = LobbyManager.Instance.RoomCapacity.Value >= GameConstants.MaxPlayers ? "BR ISLAND" : "CLASSIC BATTLEFIELD";
+                lobbyStatusLabel.text = $"ALL {LobbyManager.Instance.Players.Count} PLAYERS READY! DROPPING INTO {map} IN {LobbyManager.Instance.CountdownRemaining.Value:0.0}s...";
+            }
 
             if (lobbyPanel != null && lobbyPanel.activeInHierarchy && Time.unscaledTime >= nextLanBannerRefreshTime)
             {
@@ -204,6 +311,61 @@ namespace SixArena.UI
         }
 
         public void OnProfileClicked() => ShowScreen(MainMenuScreen.Profile);
+
+        public void OnSettingsClicked()
+        {
+            RefreshSettingsUi();
+            ShowScreen(MainMenuScreen.Settings);
+        }
+
+        public void OnSaveAndCloseSettingsClicked()
+        {
+            PlayerProfileService.SaveSettings(PlayerProfileService.Settings);
+            PlayerProfileService.ApplyRuntimeSettings(PlayerProfileService.Settings);
+            ShowScreen(MainMenuScreen.CharacterSelect);
+        }
+
+        public void OnSettingsSliderChanged(float _)
+        {
+            if (suppressSettingsCallbacks)
+                return;
+
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            if (mouseSensSlider != null) s.mouseSensitivity = mouseSensSlider.value;
+            if (adsSensSlider != null) s.adsSensitivityMultiplier = adsSensSlider.value;
+            if (masterVolSlider != null) s.masterVolume = masterVolSlider.value;
+            if (musicVolSlider != null) s.musicVolume = musicVolSlider.value;
+
+            PlayerProfileService.SaveSettings(s);
+            PlayerProfileService.ApplyRuntimeSettings(s);
+            RefreshSettingsUi();
+        }
+
+        public void OnToggleDefaultViewClicked()
+        {
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            s.defaultFirstPerson = !s.defaultFirstPerson;
+            PlayerProfileService.SaveSettings(s);
+            RefreshSettingsUi();
+        }
+
+        public void OnToggleInvertYClicked()
+        {
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            s.invertY = !s.invertY;
+            PlayerProfileService.SaveSettings(s);
+            RefreshSettingsUi();
+        }
+
+        public void OnCycleQualityClicked()
+        {
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            int next = ((int)s.graphicsPreset + 1) % 4;
+            s.graphicsPreset = (GraphicsQualityPreset)next;
+            PlayerProfileService.SaveSettings(s);
+            PlayerProfileService.ApplyRuntimeSettings(s);
+            RefreshSettingsUi();
+        }
 
         public void OnMatchHistoryClicked()
         {
@@ -421,6 +583,31 @@ namespace SixArena.UI
 
         public void OnToggleReadyClicked() => LobbyManager.Instance?.ToggleReady();
         public void OnStartMatchClicked() => LobbyManager.Instance?.HostStartMatch();
+        public void OnToggleMatchModeClicked() => LobbyManager.Instance?.ToggleMatchMode();
+        public void OnSwitchTeamClicked() => LobbyManager.Instance?.SwitchTeam();
+
+        public void OnCycleRoomCapacityClicked()
+        {
+            LobbyManager lobby = LobbyManager.Instance;
+            if (lobby == null)
+                return;
+            int nextCapacity = lobby.SelectedRoomCapacity >= GameConstants.MaxPlayers
+                ? GameConstants.ClassicRoomPlayers
+                : GameConstants.MaxPlayers;
+            lobby.SelectRoomCapacity(nextCapacity);
+            RefreshLobbyUi();
+        }
+
+        private void SetRoomCapacityButtonText(int roomSize)
+        {
+            if (roomCapacityButton == null)
+                return;
+            Text label = roomCapacityButton.GetComponentInChildren<Text>(true);
+            if (label != null)
+                label.text = roomSize >= GameConstants.MaxPlayers
+                    ? "ROOM SIZE: 12  |  BR ISLAND"
+                    : "ROOM SIZE: 6  |  CLASSIC MAP";
+        }
 
         public void OnTrainingClicked()
         {
@@ -448,6 +635,7 @@ namespace SixArena.UI
             SetActiveSafe(lobbyPanel, screen == MainMenuScreen.Lobby);
             SetActiveSafe(profilePanel, screen == MainMenuScreen.Profile);
             SetActiveSafe(matchHistoryPanel, screen == MainMenuScreen.MatchHistory);
+            SetActiveSafe(settingsPanel, screen == MainMenuScreen.Settings);
 
             bool showCharacter = screen == MainMenuScreen.CharacterSelect || screen == MainMenuScreen.Lobby;
             bool showWeapon = screen == MainMenuScreen.WeaponLoadout;
@@ -696,19 +884,39 @@ namespace SixArena.UI
             if (leaveRoomButtonLabel != null)
                 leaveRoomButtonLabel.text = isHostOrServer ? "CLOSE SERVER" : (sessionActive ? "LEAVE ROOM" : "CLOSE / LEAVE");
 
+            bool isTdm = lobby != null && lobby.IsSpawned && lobby.SelectedMatchMode == MatchMode.TeamDeathmatch;
+            if (modeButton != null)
+                modeButton.interactable = isHostOrServer && lobby != null && lobby.IsSpawned;
+            if (modeButtonLabel != null)
+                modeButtonLabel.text = lobby != null && lobby.IsSpawned
+                    ? $"MODE: {LobbyManager.GetMatchModeDisplayName(lobby.SelectedMatchMode)}"
+                    : "MODE: BR SOLO";
+            if (switchTeamButton != null)
+                switchTeamButton.interactable = isTdm;
+            if (roomCapacityButton != null)
+            {
+                int roomSize = lobby != null ? lobby.SelectedRoomCapacity : GameConstants.ClassicRoomPlayers;
+                SetRoomCapacityButtonText(roomSize);
+                roomCapacityButton.interactable = lobby == null || !lobby.IsSpawned || isHostOrServer;
+            }
+
             if (lobby == null || !lobby.IsSpawned || lobby.Players == null)
             {
                 lobbyPlayersLabel.text =
                     "1. [Click HOST 6P ROOM (PC 1) or enter Host IP & click JOIN ROOM (PCs 2-6)]\n" +
                     "2. [Empty Slot — Waiting for player...]\n3. [Empty Slot — Waiting for player...]\n" +
                     "4. [Empty Slot — Waiting for player...]\n5. [Empty Slot — Waiting for player...]\n6. [Empty Slot — Waiting for player...]";
+                int setupRoomSize = lobby != null ? lobby.SelectedRoomCapacity : GameConstants.ClassicRoomPlayers;
+                lobbyPlayersLabel.text = $"CUSTOM ROOM SETUP  |  {setupRoomSize} PLAYERS  |  {(setupRoomSize >= GameConstants.MaxPlayers ? "BR ISLAND" : "CLASSIC BATTLEFIELD")}\n" +
+                    "Choose room size, then HOST or JOIN. The roster shows names, fighter, guns, squad and ready status.\n" +
+                    "Host selects BR Solo / Duo / Squad or TDM after creating the room.";
                 UpdateReadyButtonVisual(false);
                 if (startMatchButton != null)
                     startMatchButton.interactable = false;
                 if (startMatchButtonLabel != null)
                     startMatchButtonLabel.text = "START MATCH (HOST)";
                 if (lobbyStatusLabel != null && !sessionActive && !preserveStatusMessage)
-                    lobbyStatusLabel.text = "Host (PC 1) or select a Hosted Game / enter IP (PCs 2-6).";
+                lobbyStatusLabel.text = "Host a room or select a Hosted Game / enter the host IP (up to 12 players).";
                 RefreshLanBannerAndDiscovery();
                 return;
             }
@@ -717,6 +925,20 @@ namespace SixArena.UI
             bool localReady = false;
             int count = lobby.Players.Count;
             int required = lobby.RequiredPlayersToStart;
+            int capacity = lobby.RoomCapacity.Value;
+            sb.AppendLine($"[{LobbyManager.GetMatchModeDisplayName(lobby.SelectedMatchMode)}  |  {count}/{capacity}  |  {(capacity >= GameConstants.MaxPlayers ? "BR ISLAND" : "CLASSIC BATTLEFIELD")}] ");
+
+            if (isTdm)
+            {
+                int blueCount = 0;
+                int redCount = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (lobby.Players[i].TeamId == 0) blueCount++;
+                    else redCount++;
+                }
+                sb.AppendLine($"[TDM 3v3  •  3:00]   TEAM BLUE: {blueCount}/3   vs   TEAM RED: {redCount}/3");
+            }
 
             for (int i = 0; i < required; i++)
             {
@@ -727,8 +949,10 @@ namespace SixArena.UI
                     string g1 = GameManager.GetWeaponDisplayName((WeaponId)p.PrimaryWeaponId);
                     string g2 = GameManager.GetWeaponDisplayName((WeaponId)p.SecondaryWeaponId);
                     string roleTag = i == 0 ? " [HOST]" : string.Empty;
+                    bool squadMode = lobby.SelectedMatchMode == MatchMode.BattleRoyaleDuo || lobby.SelectedMatchMode == MatchMode.BattleRoyaleSquad;
+                    string teamTag = isTdm ? (p.TeamId == 0 ? " [BLUE]" : " [RED]") : (squadMode ? $" [SQUAD {p.TeamId + 1}]" : string.Empty);
                     string state = p.IsReady ? "READY" : "NOT READY";
-                    sb.AppendLine($"{i + 1}. {p.PlayerName}{roleTag}  |  {charName}  |  {g1} + {g2}  |  [{state}]");
+                    sb.AppendLine($"{i + 1}. {p.PlayerName}{roleTag}{teamTag}  |  {charName}  |  {g1} + {g2}  |  [{state}]");
 
                     if (NetworkManager.Singleton != null && p.ClientId == NetworkManager.Singleton.LocalClientId)
                         localReady = p.IsReady;
@@ -754,8 +978,8 @@ namespace SixArena.UI
             if (lobbyStatusLabel != null && !lobby.CountdownActive.Value)
             {
                 lobbyStatusLabel.text = count < required
-                    ? $"CONNECTED: {count}/{required}  |  {readyCount}/{count} READY (Auto-starts at 6/6, or Host can Start at 2+)"
-                    : $"LOBBY FULL (6/6) — {readyCount}/{required} READY (Click READY to deploy!)";
+                    ? $"CONNECTED: {count}/{required}  |  {readyCount}/{count} READY (Host can start at 2+)"
+                    : $"LOBBY FULL ({capacity}/{capacity}) — {readyCount}/{required} READY (Click READY to deploy!)";
             }
 
             RefreshLanBannerAndDiscovery();
@@ -771,7 +995,7 @@ namespace SixArena.UI
                 if (net != null && net.IsServer)
                 {
                     string proto = net.UsingWebSockets ? "WS" : "UDP";
-                    lanInfoBannerLabel.text = $"HOSTING {proto} 60Hz  |  SERVER IP FOR PCs 2-6:  {localIp}:{net.CurrentPort}";
+                    lanInfoBannerLabel.text = $"HOSTING {proto} 60Hz  |  SERVER IP FOR PLAYERS:  {localIp}:{net.CurrentPort}";
                 }
                 else if (net != null && net.IsConnectedClient)
                 {
@@ -827,7 +1051,7 @@ namespace SixArena.UI
 
                 if (servers == null || servers.Count == 0)
                 {
-                    options.Add(new Dropdown.OptionData("No hosted games found on LAN (Click REFRESH or HOST 6P)"));
+                    options.Add(new Dropdown.OptionData("No hosted games found on LAN (Click REFRESH or HOST ROOM)"));
                     hostedGamesDropdown.options = options;
                     hostedGamesDropdown.value = 0;
                     hostedGamesDropdown.RefreshShownValue();
@@ -911,6 +1135,31 @@ namespace SixArena.UI
                 WeaponId.Shotgun => 3,
                 _ => 0
             };
+        }
+
+        private void RefreshSettingsUi()
+        {
+            PlayerUserSettings s = PlayerProfileService.Settings;
+            suppressSettingsCallbacks = true;
+            try
+            {
+                if (mouseSensSlider != null) mouseSensSlider.value = s.mouseSensitivity;
+                if (adsSensSlider != null) adsSensSlider.value = s.adsSensitivityMultiplier;
+                if (masterVolSlider != null) masterVolSlider.value = s.masterVolume;
+                if (musicVolSlider != null) musicVolSlider.value = s.musicVolume;
+            }
+            finally
+            {
+                suppressSettingsCallbacks = false;
+            }
+
+            if (sensValueLabel != null) sensValueLabel.text = $"{s.mouseSensitivity:0.00}";
+            if (adsSensValueLabel != null) adsSensValueLabel.text = $"{s.adsSensitivityMultiplier:0.00}";
+            if (masterVolValueLabel != null) masterVolValueLabel.text = $"{Mathf.RoundToInt(s.masterVolume * 100f)}%";
+            if (musicVolValueLabel != null) musicVolValueLabel.text = $"{Mathf.RoundToInt(s.musicVolume * 100f)}%";
+            if (defaultViewBtnLabel != null) defaultViewBtnLabel.text = s.defaultFirstPerson ? "VIEW: FIRST-PERSON (FPS)" : "VIEW: THIRD-PERSON (TPS)";
+            if (invertYBtnLabel != null) invertYBtnLabel.text = $"INVERT Y: {(s.invertY ? "ON" : "OFF")}";
+            if (qualityBtnLabel != null) qualityBtnLabel.text = $"QUALITY: {s.graphicsPreset.ToString().ToUpperInvariant()}";
         }
 
         private void SetStatus(string msg)

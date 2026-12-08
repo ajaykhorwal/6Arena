@@ -75,6 +75,8 @@ namespace SixArena.Player
 
         private void LateUpdate()
         {
+            if (health != null && !health.IsDead && spectating)
+                StopSpectating();
             if (!spectating || cameraController == null || cameraController.PlayerCamera == null)
                 return;
 

@@ -22,5 +22,27 @@ namespace SixArena.Combat
             zone = hitZone;
             ownerHealth = health;
         }
+
+        public static HitboxZone Find(Collider hitCollider)
+        {
+            if (hitCollider == null)
+                return null;
+            return hitCollider.GetComponent<HitboxZone>() ?? hitCollider.GetComponentInParent<HitboxZone>();
+        }
+
+        public static HitZone ResolveZone(Collider hitCollider)
+        {
+            if (hitCollider == null)
+                return HitZone.Body;
+            HitboxZone local = hitCollider.GetComponent<HitboxZone>();
+            if (local != null)
+                return local.Zone;
+            if (hitCollider.CompareTag(GameConstants.TagHitboxHead))
+                return HitZone.Head;
+            if (hitCollider.CompareTag(GameConstants.TagHitboxLimb))
+                return HitZone.Limb;
+            HitboxZone parent = hitCollider.GetComponentInParent<HitboxZone>();
+            return parent != null ? parent.Zone : HitZone.Body;
+        }
     }
 }

@@ -28,10 +28,9 @@ namespace SixArena.Editor
     {
         private const string AutoSetupSessionKey = "SixArena_RealisticSetup_Auto_v16";
         private const string AutoSetupCompletedPrefKey = "SixArena_RealisticSetup_Done_v16";
+        private const string DownedPoseUpgradePrefKey = "SixArena_DownedDogPose_Upgrade_v1";
         private const string ExternalRoot = "Assets/6Arena/Art/Characters/External/Grab3DCC0";
         private const string PrefabRoot = "Assets/6Arena/Prefabs/Characters/Realistic";
-        private const string BattlefieldScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
-        private const string TestScenePath = "Assets/6Arena/Scenes/Training/CharacterTest.unity";
         private const string AnimationsRoot = "Assets/6Arena/Art/Animations";
         private const string CustomHumanoidClipsFolder = AnimationsRoot + "/Humanoid";
         private const string GeneratedHumanoidClipsFolder = AnimationsRoot + "/GeneratedHumanoid";
@@ -98,6 +97,15 @@ namespace SixArena.Editor
         static RealisticCharacterAssetGenerator()
         {
             EditorApplication.delayCall += RunOneTimeSetupAndReplace;
+            EditorApplication.delayCall += EnsureDownedPoseController;
+            EditorApplication.playModeStateChanged -= OnDownedPosePlayModeChanged;
+            EditorApplication.playModeStateChanged += OnDownedPosePlayModeChanged;
+        }
+
+        private static void OnDownedPosePlayModeChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.EnteredEditMode)
+                EditorApplication.delayCall += EnsureDownedPoseController;
         }
 
         private static void RunOneTimeSetupAndReplace()
@@ -162,31 +170,31 @@ namespace SixArena.Editor
             Debug.Log($"[6Arena] Configured {createdCount} Humanoid realistic characters and shared controller at {SharedControllerPath}.");
         }
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/SciFiSoldier (Recommended)")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/SciFiSoldier (Recommended)")]
         public static void UseSciFiSoldierMenu() => EnsureAndReplaceCharacter("SciFiSoldier");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/Samurai")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/Samurai")]
         public static void UseSamuraiMenu() => EnsureAndReplaceCharacter("Samurai");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/Cyborg")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/Cyborg")]
         public static void UseCyborgMenu() => EnsureAndReplaceCharacter("Cyborg");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/Ninja")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/Ninja")]
         public static void UseNinjaMenu() => EnsureAndReplaceCharacter("Ninja");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/Pirate")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/Pirate")]
         public static void UsePirateMenu() => EnsureAndReplaceCharacter("Pirate");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/Astronaut")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/Astronaut")]
         public static void UseAstronautMenu() => EnsureAndReplaceCharacter("Astronaut");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/CasualMan")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/CasualMan")]
         public static void UseCasualManMenu() => EnsureAndReplaceCharacter("CasualMan");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/ManBase")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/ManBase")]
         public static void UseManBaseMenu() => EnsureAndReplaceCharacter("ManBase");
 
-        [MenuItem("6Arena/Characters/Use In Test Scene/WomanBase")]
+        [MenuItem("6Arena/Characters/Select PlayMode Character/WomanBase")]
         public static void UseWomanBaseMenu() => EnsureAndReplaceCharacter("WomanBase");
 
         private static void EnsureAndReplaceCharacter(string characterId)
@@ -194,108 +202,6 @@ namespace SixArena.Editor
             if (AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabRoot}/{characterId}.prefab") == null)
                 SetupAllRealisticCharacters();
             ReplaceCurrentCharacterWith(characterId);
-        }
-
-        [MenuItem("6Arena/Characters/Sync CharacterTest Scene With Battlefield")]
-        public static void SyncCharacterTestSceneMenu()
-        {
-            SyncCharacterTestSceneFromBattlefield();
-            string selectedId = EditorPrefs.GetString(BattlefieldPlayModeBootstrap.SelectedCharacterPrefKey, "SciFiSoldier");
-            if (AssetDatabase.LoadAssetAtPath<GameObject>($"{PrefabRoot}/{selectedId}.prefab") == null)
-                selectedId = "SciFiSoldier";
-            ReplaceCurrentCharacterWith(selectedId);
-        }
-
-        public static void SyncCharacterTestSceneFromBattlefield()
-        {
-            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(BattlefieldScenePath) == null)
-                return;
-
-            EnsureFolder("Assets/6Arena/Scenes");
-            EnsureFolder("Assets/6Arena/Scenes/Training");
-
-            Scene activeScene = SceneManager.GetActiveScene();
-            bool testSceneWasActive = activeScene.IsValid() && activeScene.path == TestScenePath;
-            bool battlefieldWasLoaded = SceneManager.GetSceneByPath(BattlefieldScenePath).isLoaded;
-
-            if (!testSceneWasActive)
-            {
-                string projectRoot = Directory.GetParent(Application.dataPath).FullName;
-                string srcDisk = Path.Combine(projectRoot, BattlefieldScenePath.Replace('/', Path.DirectorySeparatorChar));
-                string dstDisk = Path.Combine(projectRoot, TestScenePath.Replace('/', Path.DirectorySeparatorChar));
-                File.Copy(srcDisk, dstDisk, overwrite: true);
-                AssetDatabase.ImportAsset(TestScenePath, ImportAssetOptions.ForceUpdate);
-
-                Scene openedTest = EditorSceneManager.OpenScene(TestScenePath, OpenSceneMode.Additive);
-                try
-                {
-                    foreach (GameObject root in openedTest.GetRootGameObjects())
-                    {
-                        if (root.name == "BattlefieldPreviewCamera")
-                            UnityEngine.Object.DestroyImmediate(root);
-                    }
-
-                    EditorSceneManager.MarkSceneDirty(openedTest);
-                    EditorSceneManager.SaveScene(openedTest, TestScenePath);
-                    Debug.Log("[6Arena] Synced CharacterTest.unity terrain and structures with Battlefield.unity (zero floating objects).");
-                }
-                finally
-                {
-                    EditorSceneManager.CloseScene(openedTest, true);
-                }
-                return;
-            }
-
-            if (battlefieldWasLoaded)
-            {
-                Debug.LogWarning("[6Arena] Close Battlefield.unity from Hierarchy before running Sync CharacterTest Scene.");
-                return;
-            }
-
-            Scene testScene = activeScene;
-            Scene battlefieldScene = EditorSceneManager.OpenScene(BattlefieldScenePath, OpenSceneMode.Additive);
-            try
-            {
-                foreach (GameObject oldRoot in testScene.GetRootGameObjects())
-                {
-                    if (oldRoot.name != "LocalCharacter_TestOnly")
-                        UnityEngine.Object.DestroyImmediate(oldRoot);
-                }
-
-                foreach (GameObject bfRoot in battlefieldScene.GetRootGameObjects())
-                {
-                    if (bfRoot.name == "BattlefieldPreviewCamera")
-                        continue;
-
-                    SceneManager.MoveGameObjectToScene(bfRoot, testScene);
-                }
-
-                GameObject spawnPoint = null;
-                foreach (GameObject root in testScene.GetRootGameObjects())
-                {
-                    Transform found = FindChildRecursive(root.transform, "Spawn_SW_OpenValley");
-                    if (found != null)
-                    {
-                        spawnPoint = found.gameObject;
-                        break;
-                    }
-                }
-
-                foreach (GameObject root in testScene.GetRootGameObjects())
-                {
-                    if (root.name == "LocalCharacter_TestOnly" && spawnPoint != null)
-                        root.transform.SetPositionAndRotation(spawnPoint.transform.position + Vector3.up * 0.04f, spawnPoint.transform.rotation);
-                }
-
-                EditorSceneManager.MarkSceneDirty(testScene);
-                EditorSceneManager.SaveScene(testScene, TestScenePath);
-                Debug.Log("[6Arena] Synced CharacterTest.unity terrain and structures with Battlefield.unity (zero floating objects).");
-            }
-            finally
-            {
-                if (battlefieldScene.IsValid() && battlefieldScene.isLoaded)
-                    EditorSceneManager.CloseScene(battlefieldScene, true);
-            }
         }
 
         private static Transform FindChildRecursive(Transform parent, string name)
@@ -319,72 +225,7 @@ namespace SixArena.Editor
                 throw new InvalidOperationException($"Realistic character prefab not found: {prefabPath}");
 
             EditorPrefs.SetString(BattlefieldPlayModeBootstrap.SelectedCharacterPrefKey, characterId);
-
-            Scene activeScene = SceneManager.GetActiveScene();
-            if (activeScene.IsValid() && activeScene.path == TestScenePath)
-            {
-                ReplaceInScene(activeScene, prefab, characterId, saveScene: !activeScene.isDirty);
-                return;
-            }
-
-            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(TestScenePath) == null)
-                return;
-
-            Scene testScene = EditorSceneManager.OpenScene(TestScenePath, OpenSceneMode.Additive);
-            try
-            {
-                ReplaceInScene(testScene, prefab, characterId, saveScene: true);
-            }
-            finally
-            {
-                EditorSceneManager.CloseScene(testScene, false);
-            }
-        }
-
-        private static void ReplaceInScene(Scene scene, GameObject prefab, string characterId, bool saveScene)
-        {
-            Vector3 spawnPos = new Vector3(68f, 10f, 68f);
-            Quaternion spawnRot = Quaternion.identity;
-
-            foreach (GameObject root in scene.GetRootGameObjects())
-            {
-                Transform spawnFound = FindChildRecursive(root.transform, "Spawn_SW_OpenValley");
-                if (spawnFound != null)
-                {
-                    spawnPos = spawnFound.position + Vector3.up * 0.04f;
-                    spawnRot = spawnFound.rotation;
-                    break;
-                }
-            }
-
-            foreach (GameObject root in scene.GetRootGameObjects())
-            {
-                if (root.name == "LocalCharacter_TestOnly" || root.GetComponent<LocalCharacterDriver>() != null)
-                {
-                    UnityEngine.Object.DestroyImmediate(root);
-                }
-            }
-
-            GameObject replacement = PrefabUtility.InstantiatePrefab(prefab, scene) as GameObject;
-            if (replacement == null)
-                throw new InvalidOperationException($"Failed to instantiate {characterId} prefab in {scene.name}.");
-
-            replacement.name = "LocalCharacter_TestOnly";
-            replacement.transform.SetPositionAndRotation(spawnPos, spawnRot);
-
-            CharacterOwnership ownership = replacement.GetComponent<CharacterOwnership>();
-            if (ownership != null)
-            {
-                ownership.SetOwnership(0, true);
-                EditorUtility.SetDirty(ownership);
-                PrefabUtility.RecordPrefabInstancePropertyModifications(ownership);
-            }
-
-            EditorSceneManager.MarkSceneDirty(scene);
-            if (saveScene)
-                EditorSceneManager.SaveScene(scene, scene.path);
-
-            Debug.Log($"[6Arena] Replaced test character in {scene.name} with realistic Humanoid '{characterId}'.");
+            Debug.Log($"[6Arena] Selected PlayMode realistic character '{characterId}'.");
         }
 
         private static void ConfigureFbxImporter(CharacterSpec spec)
@@ -863,7 +704,10 @@ namespace SixArena.Editor
             AnimatorState crouchState = machine.AddState("Crouch");
             crouchState.motion = crouchTree;
 
-            AnimationClip proneIdle = GetOrCreateHumanoidPoseClip("ProneIdle", clips, true, 0.75f, 0.1f, 0.15f, rootHeightRatio: 0.18f);
+            AnimationClip proneIdle = GetOrCreateHumanoidPoseClip(
+                "Downed", clips, true, 0.45f, 0.52f, 0.84f,
+                armRaise: 0.35f,
+                rootHeightRatio: 0.48f);
             AnimationClip proneCrawl = GetClipOrFallback(clips, "pronecrawl", proneIdle);
             BlendTree proneTree = new BlendTree
             {
@@ -932,6 +776,7 @@ namespace SixArena.Editor
             AddExitTransition(slideState, locomotionState, "IsSliding", AnimatorConditionMode.IfNot);
             AddExitTransition(vaultState, locomotionState, "IsVaulting", AnimatorConditionMode.IfNot);
             AddExitTransition(climbState, locomotionState, "IsClimbing", AnimatorConditionMode.IfNot);
+            AddExitTransition(deathState, locomotionState, "IsDead", AnimatorConditionMode.IfNot);
 
             AnimatorStateTransition jumpToLoco = jumpState.AddTransition(locomotionState);
             jumpToLoco.hasExitTime = false;
@@ -1316,6 +1161,63 @@ namespace SixArena.Editor
             }
 
             return clips;
+        }
+
+        private static void EnsureDownedPoseController()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorPrefs.GetBool(DownedPoseUpgradePrefKey, false))
+                return;
+
+            AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(SharedControllerPath);
+            if (controller == null || controller.layers.Length == 0)
+                return;
+
+            AnimatorState downedState = FindState(controller.layers[0].stateMachine, "Prone");
+            if (downedState == null)
+                return;
+
+            Dictionary<string, AnimationClip> clips = CollectAvailableHumanoidClips();
+            clips.Remove(NormalizeKey("Downed"));
+            AnimationClip downedClip = GetOrCreateHumanoidPoseClip(
+                "Downed", clips, true, 0.45f, 0.52f, 0.84f,
+                armRaise: 0.35f,
+                rootHeightRatio: 0.48f);
+
+            if (downedState.motion is BlendTree blendTree)
+            {
+                ChildMotion[] children = blendTree.children;
+                for (int i = 0; i < children.Length; i++)
+                    children[i].motion = downedClip;
+                blendTree.children = children;
+                EditorUtility.SetDirty(blendTree);
+            }
+            else
+            {
+                downedState.motion = downedClip;
+            }
+
+            EditorUtility.SetDirty(downedState);
+            EditorUtility.SetDirty(controller);
+            AssetDatabase.SaveAssets();
+            EditorPrefs.SetBool(DownedPoseUpgradePrefKey, true);
+        }
+
+        private static AnimatorState FindState(AnimatorStateMachine machine, string stateName)
+        {
+            foreach (ChildAnimatorState child in machine.states)
+            {
+                if (child.state.name == stateName)
+                    return child.state;
+            }
+
+            foreach (ChildAnimatorStateMachine childMachine in machine.stateMachines)
+            {
+                AnimatorState nested = FindState(childMachine.stateMachine, stateName);
+                if (nested != null)
+                    return nested;
+            }
+
+            return null;
         }
 
         private static void LoadClipsFromPath(string assetPath, Dictionary<string, AnimationClip> clips)

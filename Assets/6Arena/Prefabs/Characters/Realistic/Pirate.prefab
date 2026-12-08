@@ -813,7 +813,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 0f04ec5d42d44f3428220a0cdfa42108, type: 3}
   m_Name: 
   m_EditorClassIdentifier: SixArena.Runtime::SixArena.Player.CharacterHealth
-  maximumHealth: 100
+  maximumHealth: 200
   maximumArmor: 100
   startAtMaximumHealth: 1
   supportsKnockdown: 0

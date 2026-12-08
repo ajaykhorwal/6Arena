@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SixArena.Audio;
 using SixArena.Combat;
 using SixArena.Core;
 using SixArena.Multiplayer;
@@ -43,9 +44,13 @@ namespace SixArena.UI
         private SpectatorController localSpectator;
         private MatchManager subscribedMatchManager;
 
+        private const float MatchOutcomeSplashDuration = 4.0f;
+
         private float hitMarkerTimer;
         private bool hitMarkerHeadshot;
         private bool hitMarkerKilled;
+        private bool matchOutcomeBannerActive;
+        private float matchOutcomeSplashRemaining;
         private bool matchEndedVisible;
         private bool isEliminatedSpectating;
         private int eliminatedPlacement;
@@ -53,7 +58,39 @@ namespace SixArena.UI
         private bool showInventory;
         private bool showPauseSettings;
         private string matchSummaryBanner = string.Empty;
+        private bool matchOutcomeIsVictory;
+        private bool matchOutcomeIsDraw;
+        private string matchOutcomeHeadline = "MATCH OVER";
+        private string matchWinnerDisplayName = string.Empty;
+        private string matchStat1Label = "ELIMINATIONS";
+        private string matchStat1Value = "0";
+        private string matchStat2Label = "DAMAGE";
+        private string matchStat2Value = "0";
+        private string matchStat3Label = "RESULT";
+        private string matchStat3Value = "--";
+        private float matchGameplayStartTime;
         private Texture2D scopeVignetteTexture;
+        private Texture2D logoBannerTex;
+        private readonly Texture2D[] killBadgeTextures = new Texture2D[5];
+        private int killBannerTier = 1;
+
+        // 5-Second Free-Fire-style Drop Intro & Plane Flyover
+        private float dropCountdownRemaining = 5.0f;
+        private bool dropSequenceActive = true;
+        private int lastDropTickSecond = 6;
+        private float dropOrbitAngle;
+
+        // Kill Notification Banner (Audio + Visual)
+        private float killBannerTimer;
+        private string killBannerTitle = string.Empty;
+        private string killBannerSubtitle = string.Empty;
+        private bool killBannerHeadshot;
+        private int localKillStreak;
+        private int trainingKillCount;
+
+        // TDM Respawn Countdown
+        private float tdmRespawnRemaining;
+        private bool tdmRespawning;
 
         private Font hudFont;
         private GUIStyle labelStyle;
@@ -67,13 +104,19 @@ namespace SixArena.UI
         private GUIStyle centeredLabelStyle;
         private GUIStyle boxStyle;
         private GUIStyle buttonStyle;
+        private GUIStyle dropTimerStyle;
+        private GUIStyle dropLogoTextStyle;
+        private GUIStyle outcomeHeroStyle;
+        private GUIStyle endHeroStyle;
 
-        private const int MinimapResolution = 192;
+        private const int MinimapResolution = 160;
+        private readonly RaycastHit[] minimapRayHits = new RaycastHit[8];
         private Texture2D minimapTerrainTex;
         private Texture2D minimapZoneTex;
         private Texture2D bluePlayerMarkerTex;
         private Texture2D damageVignetteTex;
         private Texture2D damageArrowTex;
+        private Texture2D countdownCircleTex;
         private Terrain cachedMinimapTerrain;
         private Color32[] zoneOverlayPixels;
         private Vector3 cachedZoneCenter = new Vector3(float.NaN, 0f, float.NaN);
@@ -89,6 +132,12 @@ namespace SixArena.UI
             hudFont = Font.CreateDynamicFontFromOSFont(
                 new[] { "Bahnschrift", "Segoe UI Semibold", "Arial Black", "Trebuchet MS", "Arial" },
                 16);
+            logoBannerTex = Resources.Load<Texture2D>("UI/SixArena_Logo");
+            for (int i = 0; i < killBadgeTextures.Length; i++)
+                killBadgeTextures[i] = Resources.Load<Texture2D>($"UI/KillBadges/KillBadge_{i + 1}");
+            dropCountdownRemaining = GameConstants.PreMatchCountdownSeconds;
+            dropSequenceActive = true;
+            lastDropTickSecond = Mathf.CeilToInt(dropCountdownRemaining) + 1;
         }
 
         private void OnDestroy()
@@ -99,24 +148,34 @@ namespace SixArena.UI
             if (bluePlayerMarkerTex != null) Destroy(bluePlayerMarkerTex);
             if (damageVignetteTex != null) Destroy(damageVignetteTex);
             if (damageArrowTex != null) Destroy(damageArrowTex);
+            if (countdownCircleTex != null) Destroy(countdownCircleTex);
         }
 
         private void OnEnable()
         {
             PlayerNetworkController.LocalHitMarkerConfirmed += OnLocalHitMarker;
+            SmartTrainingBot.TrainingKillOccurred += OnTrainingBotKillOccurred;
+            GrenadeProjectile.VictimDamaged += OnOfflineGrenadeVictimDamaged;
             EnsureMatchManagerSubscription();
         }
 
         private void OnDisable()
         {
             PlayerNetworkController.LocalHitMarkerConfirmed -= OnLocalHitMarker;
+            SmartTrainingBot.TrainingKillOccurred -= OnTrainingBotKillOccurred;
+            GrenadeProjectile.VictimDamaged -= OnOfflineGrenadeVictimDamaged;
             if (subscribedMatchManager != null)
             {
                 subscribedMatchManager.KillFeedReceived -= OnKillFeedLine;
+                subscribedMatchManager.LocalKnockConfirmed -= OnLocalKnockConfirmed;
                 subscribedMatchManager.LocalEliminatedSpectating -= OnLocalEliminatedSpectating;
+                subscribedMatchManager.LocalTdmRespawnStarted -= OnLocalTdmRespawnStarted;
+                subscribedMatchManager.LocalTdmMatchEnded -= OnLocalTdmMatchEnded;
                 subscribedMatchManager.LocalMatchEnded -= OnLocalMatchEnded;
                 subscribedMatchManager = null;
             }
+            if (localWeapon != null)
+                localWeapon.HitConfirmed -= OnOfflineWeaponHitConfirmed;
             if (localDriver != null)
             {
                 localDriver.InventoryToggleRequested -= ToggleInventory;
@@ -133,20 +192,95 @@ namespace SixArena.UI
         {
             EnsureMatchManagerSubscription();
             ResolveLocalPlayer();
+
+            if (dropSequenceActive)
+                TickDropIntroSequence();
+
             if (hitMarkerTimer > 0f)
                 hitMarkerTimer = Mathf.Max(0f, hitMarkerTimer - Time.deltaTime);
             if (damageFlashTimer > 0f)
                 damageFlashTimer = Mathf.Max(0f, damageFlashTimer - Time.deltaTime);
+            if (killBannerTimer > 0f)
+                killBannerTimer = Mathf.Max(0f, killBannerTimer - Time.deltaTime);
+            if (tdmRespawning)
+            {
+                tdmRespawnRemaining = Mathf.Max(0f, tdmRespawnRemaining - Time.deltaTime);
+                if (localHealth != null && !localHealth.IsDead)
+                    tdmRespawning = false;
+            }
 
-            if (localHealth != null && localHealth.IsDead && !matchEndedVisible &&
+            if (matchOutcomeBannerActive)
+            {
+                matchOutcomeSplashRemaining -= Time.unscaledDeltaTime;
+                if (matchOutcomeSplashRemaining <= 0f)
+                    RevealMatchStatsScreen();
+            }
+
+            if (localHealth != null && localHealth.IsDead && !matchEndedVisible && !matchOutcomeBannerActive && !dropSequenceActive &&
                 Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
             {
                 TogglePauseSettings();
-                Cursor.lockState = showPauseSettings ? CursorLockMode.None : CursorLockMode.Locked;
-                Cursor.visible = showPauseSettings;
+            }
+
+            // Offline Training Win Check: player wins once all 5 spawned SmartTrainingBots are eliminated
+            if (MatchManager.Instance == null && !matchEndedVisible && !matchOutcomeBannerActive && !dropSequenceActive &&
+                localHealth != null && !localHealth.IsDead && SmartTrainingBot.ActiveBots.Count > 0)
+            {
+                bool anyBotAlive = false;
+                for (int i = 0; i < SmartTrainingBot.ActiveBots.Count; i++)
+                {
+                    SmartTrainingBot bot = SmartTrainingBot.ActiveBots[i];
+                    if (bot != null && bot.Health != null && !bot.Health.IsDead)
+                    {
+                        anyBotAlive = true;
+                        break;
+                    }
+                }
+                if (!anyBotAlive)
+                    ConcludeTrainingMatch(isVictory: true);
             }
 
             UpdateBoundTexts();
+        }
+
+        private void TickDropIntroSequence()
+        {
+            dropCountdownRemaining = Mathf.Max(0f, dropCountdownRemaining - Time.unscaledDeltaTime);
+            dropOrbitAngle += Time.unscaledDeltaTime * 14f;
+
+            if (localDriver != null)
+                localDriver.SetDropCountdownActive(true);
+
+            // Aerial Free-Fire-style island flyover camera sweep
+            Camera cam = localCamera != null && localCamera.PlayerCamera != null ? localCamera.PlayerCamera : Camera.main;
+            if (cam != null)
+            {
+                Vector3 center = new Vector3(110f, 10f, 110f);
+                float rad = dropOrbitAngle * Mathf.Deg2Rad;
+                Vector3 camPos = center + new Vector3(Mathf.Cos(rad) * 86f, 52f, Mathf.Sin(rad) * 86f);
+                cam.transform.SetPositionAndRotation(camPos, Quaternion.LookRotation((center - camPos).normalized, Vector3.up));
+            }
+
+            int sec = Mathf.CeilToInt(dropCountdownRemaining);
+            if (sec < lastDropTickSecond && sec >= 1)
+            {
+                lastDropTickSecond = sec;
+                AudioClip tick = CombatEffectsService.GetCountdownTickClip(false);
+                if (tick != null && AudioManager.Instance != null)
+                    AudioManager.Instance.PlayUiClip(tick, 0.85f);
+            }
+
+            if (dropCountdownRemaining <= 0f)
+            {
+                dropSequenceActive = false;
+                matchGameplayStartTime = Time.time;
+                if (localDriver != null)
+                    localDriver.SetDropCountdownActive(false);
+
+                AudioClip launchClip = CombatEffectsService.GetCountdownTickClip(true);
+                if (launchClip != null && AudioManager.Instance != null)
+                    AudioManager.Instance.PlayUiClip(launchClip, 0.95f);
+            }
         }
 
         private void EnsureMatchManagerSubscription()
@@ -157,7 +291,10 @@ namespace SixArena.UI
             if (subscribedMatchManager != null)
             {
                 subscribedMatchManager.KillFeedReceived -= OnKillFeedLine;
+                subscribedMatchManager.LocalKnockConfirmed -= OnLocalKnockConfirmed;
                 subscribedMatchManager.LocalEliminatedSpectating -= OnLocalEliminatedSpectating;
+                subscribedMatchManager.LocalTdmRespawnStarted -= OnLocalTdmRespawnStarted;
+                subscribedMatchManager.LocalTdmMatchEnded -= OnLocalTdmMatchEnded;
                 subscribedMatchManager.LocalMatchEnded -= OnLocalMatchEnded;
             }
 
@@ -165,7 +302,10 @@ namespace SixArena.UI
             if (subscribedMatchManager != null)
             {
                 subscribedMatchManager.KillFeedReceived += OnKillFeedLine;
+                subscribedMatchManager.LocalKnockConfirmed += OnLocalKnockConfirmed;
                 subscribedMatchManager.LocalEliminatedSpectating += OnLocalEliminatedSpectating;
+                subscribedMatchManager.LocalTdmRespawnStarted += OnLocalTdmRespawnStarted;
+                subscribedMatchManager.LocalTdmMatchEnded += OnLocalTdmMatchEnded;
                 subscribedMatchManager.LocalMatchEnded += OnLocalMatchEnded;
             }
         }
@@ -174,12 +314,19 @@ namespace SixArena.UI
         {
             showInventory = !showInventory;
             if (showInventory) showPauseSettings = false;
+            localDriver?.SetUiOverlayOpen(showPauseSettings || showInventory);
         }
 
         private void TogglePauseSettings()
         {
             showPauseSettings = !showPauseSettings;
             if (showPauseSettings) showInventory = false;
+            localDriver?.SetUiOverlayOpen(showPauseSettings || showInventory);
+            if (localHealth != null && localHealth.IsDead && !matchEndedVisible)
+            {
+                Cursor.lockState = showPauseSettings ? CursorLockMode.None : CursorLockMode.Locked;
+                Cursor.visible = showPauseSettings;
+            }
         }
 
         private void ResolveLocalPlayer()
@@ -206,6 +353,9 @@ namespace SixArena.UI
                 localHealth.Died -= OnLocalDied;
             }
 
+            if (localWeapon != null)
+                localWeapon.HitConfirmed -= OnOfflineWeaponHitConfirmed;
+
             localHealth = playerGo.GetComponent<CharacterHealth>();
             localWeapon = playerGo.GetComponent<WeaponController>();
             localCamera = playerGo.GetComponent<ThirdPersonCameraController>();
@@ -221,11 +371,16 @@ namespace SixArena.UI
                 localHealth.Died += OnLocalDied;
             }
             if (localWeapon != null)
+            {
                 localWeapon.HitConfirmed += OnLocalHitMarker;
+                localWeapon.HitConfirmed += OnOfflineWeaponHitConfirmed;
+            }
             if (localDriver != null)
             {
                 localDriver.InventoryToggleRequested += ToggleInventory;
                 localDriver.PauseToggleRequested += TogglePauseSettings;
+                localDriver.SetDropCountdownActive(dropSequenceActive);
+                localDriver.SetUiOverlayOpen(showPauseSettings || showInventory);
             }
         }
 
@@ -241,11 +396,93 @@ namespace SixArena.UI
 
         private void OnLocalDied()
         {
-            if (MatchManager.Instance == null)
+            if (MatchManager.Instance == null && !matchEndedVisible && !matchOutcomeBannerActive)
+                ConcludeTrainingMatch(isVictory: false);
+        }
+
+        private void ConcludeTrainingMatch(bool isVictory)
+        {
+            if (matchEndedVisible || matchOutcomeBannerActive)
+                return;
+
+            int totalBots = Mathf.Max(5, SmartTrainingBot.ActiveBots.Count);
+            int deadBots = 0;
+            string survivingBotName = "SMART BOT";
+            for (int i = 0; i < SmartTrainingBot.ActiveBots.Count; i++)
             {
-                Cursor.lockState = CursorLockMode.None;
-                Cursor.visible = true;
+                SmartTrainingBot b = SmartTrainingBot.ActiveBots[i];
+                if (b != null && b.Health != null && b.Health.IsDead)
+                    deadBots++;
+                else if (b != null)
+                    survivingBotName = b.DisplayName;
             }
+
+            string playerName = SixArena.Settings.PlayerProfileService.Settings.playerName;
+            if (string.IsNullOrWhiteSpace(playerName))
+                playerName = "OPERATOR";
+
+            matchOutcomeIsVictory = isVictory;
+            matchOutcomeIsDraw = false;
+            matchOutcomeHeadline = isVictory ? "TRAINING VICTORY!" : "DEFEAT";
+            matchWinnerDisplayName = isVictory ? playerName : survivingBotName;
+            matchStat1Label = "YOUR KILLS";
+            matchStat1Value = trainingKillCount.ToString();
+            matchStat2Label = "BOTS CLEARED";
+            matchStat2Value = $"{deadBots} / {totalBots}";
+            float elapsed = Mathf.Max(0f, Time.time - (matchGameplayStartTime > 0f ? matchGameplayStartTime : Time.time));
+            matchStat3Label = "TIME";
+            matchStat3Value = $"{elapsed:0}s";
+            matchSummaryBanner = isVictory
+                ? $"VICTORY! WINNER: {matchWinnerDisplayName}\nAll {totalBots} Smart Bots Eliminated!  |  Your Kills: {trainingKillCount}"
+                : $"DEFEAT! WINNER: {survivingBotName}\nYour Kills: {trainingKillCount}  |  Bots Cleared: {deadBots}/{totalBots}";
+
+            BeginMatchOutcomeSequence();
+        }
+
+        private void BeginMatchOutcomeSequence()
+        {
+            isEliminatedSpectating = false;
+            tdmRespawning = false;
+            showInventory = false;
+            showPauseSettings = false;
+            matchEndedVisible = false;
+            matchOutcomeBannerActive = true;
+            matchOutcomeSplashRemaining = MatchOutcomeSplashDuration;
+            localDriver?.SetUiOverlayOpen(true);
+
+            PlayMatchOutcomeAudio(matchOutcomeIsVictory, matchOutcomeIsDraw);
+
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
+        private void RevealMatchStatsScreen()
+        {
+            matchOutcomeBannerActive = false;
+            matchEndedVisible = true;
+            localDriver?.SetUiOverlayOpen(true);
+
+            if (matchResultPanel != null)
+                matchResultPanel.SetActive(true);
+            if (matchResultText != null)
+                matchResultText.text = matchSummaryBanner;
+
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+
+        private static void PlayMatchOutcomeAudio(bool isVictory, bool isDraw)
+        {
+            if (AudioManager.Instance == null)
+                return;
+
+            AudioClip music = CombatEffectsService.GetMatchOutcomeMusicClip(isVictory, isDraw);
+            if (music != null)
+                AudioManager.Instance.PlayUiClip(music, 0.72f);
+
+            AudioClip voice = CombatEffectsService.GetMatchOutcomeVoiceClip(isVictory, isDraw);
+            if (voice != null)
+                AudioManager.Instance.PlayUiClip(voice, 1.0f);
         }
 
         private void OnLocalHitMarker(HitZone zone, float damage, bool killed)
@@ -253,6 +490,112 @@ namespace SixArena.UI
             hitMarkerTimer = killed ? 0.35f : 0.2f;
             hitMarkerHeadshot = zone == HitZone.Head;
             hitMarkerKilled = killed;
+            if (killed && MatchManager.Instance != null)
+                TriggerKillNotification(zone == HitZone.Head, "ENEMY ELIMINATED");
+        }
+
+        private void OnOfflineWeaponHitConfirmed(HitZone zone, float damage, bool killed)
+        {
+            if (killed && MatchManager.Instance == null)
+            {
+                trainingKillCount++;
+                TriggerKillNotification(zone == HitZone.Head, "TRAINING BOT ELIMINATED");
+                OnKillFeedLine($"YOU [{(localWeapon?.ActiveStats != null ? localWeapon.ActiveStats.displayName : "WEAPON")}] SMART BOT");
+            }
+        }
+
+        private void OnTrainingBotKillOccurred(string killerName, string victimName, WeaponId weaponId, bool isHeadshot)
+        {
+            OnKillFeedLine($"{killerName} [{GameManager.GetWeaponDisplayName(weaponId)}] {victimName}");
+        }
+
+        private void OnOfflineGrenadeVictimDamaged(ulong attackerId, CharacterHealth victimHealth, float damage, bool killed)
+        {
+            if (MatchManager.Instance != null || victimHealth == null)
+                return;
+
+            bool isSelf = localHealth != null && victimHealth == localHealth;
+            if (!isSelf)
+            {
+                hitMarkerTimer = killed ? 0.35f : 0.22f;
+                hitMarkerHeadshot = false;
+                hitMarkerKilled = killed;
+                CombatEffectsService.Instance.RegisterFloatingDamage(victimHealth.transform.position + Vector3.up * 1.3f, damage, false);
+            }
+
+            if (killed)
+            {
+                SmartTrainingBot bot = victimHealth.GetComponent<SmartTrainingBot>();
+                if (bot != null)
+                {
+                    trainingKillCount++;
+                    TriggerKillNotification(false, "GRENADE ELIMINATION!");
+                    OnKillFeedLine($"YOU [Frag Grenade] {bot.DisplayName}");
+                }
+                else if (isSelf)
+                {
+                    OnKillFeedLine("YOU [Frag Grenade] SELF");
+                }
+            }
+        }
+
+        private void TriggerKillNotification(bool isHeadshot, string subtitle)
+        {
+            localKillStreak++;
+            killBannerTimer = 3.0f;
+            killBannerHeadshot = isHeadshot;
+            killBannerTier = Mathf.Clamp(localKillStreak, 1, 5);
+            string hsPrefix = isHeadshot ? "HEADSHOT  •  " : string.Empty;
+            killBannerTitle = localKillStreak switch
+            {
+                1 => $"{hsPrefix}FIRST STRIKE!",
+                2 => $"{hsPrefix}DOUBLE ANNIHILATION!",
+                3 => $"{hsPrefix}TRIPLE SLAUGHTER!",
+                4 => $"{hsPrefix}QUAD DOMINANCE!",
+                _ => $"{hsPrefix}UNSTOPPABLE RAMPAGE!"
+            };
+            killBannerSubtitle = subtitle;
+
+            AudioClip voiceClip = CombatEffectsService.GetKillVoiceClip(localKillStreak);
+            if (voiceClip != null && AudioManager.Instance != null)
+                AudioManager.Instance.PlayUiClip(voiceClip, 1.0f);
+
+            AudioClip killClip = CombatEffectsService.GetKillNotificationClip(isHeadshot, localKillStreak);
+            if (killClip != null && AudioManager.Instance != null)
+                AudioManager.Instance.PlayUiClip(killClip, 0.36f);
+        }
+
+        private void OnLocalTdmRespawnStarted(float delaySeconds)
+        {
+            tdmRespawning = true;
+            tdmRespawnRemaining = delaySeconds;
+        }
+
+        private void OnLocalTdmMatchEnded(int winningTeam, int blueKills, int redKills, float durationSeconds)
+        {
+            if (matchEndedVisible || matchOutcomeBannerActive)
+                return;
+
+            int localTeam = localNet != null ? localNet.NetTeamId.Value : 0;
+            int kills = localNet != null ? localNet.NetKills.Value : 0;
+            float dmg = localNet != null ? localNet.NetDamageDealt.Value : 0f;
+
+            bool isDraw = winningTeam == 2;
+            bool isVictory = !isDraw && localTeam == winningTeam;
+
+            matchOutcomeIsVictory = isVictory;
+            matchOutcomeIsDraw = isDraw;
+            matchOutcomeHeadline = isDraw ? "DRAW MATCH" : (isVictory ? "TEAM VICTORY!" : "DEFEAT");
+            matchWinnerDisplayName = winningTeam == 0 ? "TEAM BLUE" : (winningTeam == 1 ? "TEAM RED" : "TIE (BLUE = RED)");
+            matchStat1Label = "YOUR KILLS";
+            matchStat1Value = kills.ToString();
+            matchStat2Label = "DAMAGE DEALT";
+            matchStat2Value = $"{dmg:0}";
+            matchStat3Label = "TEAM SCORE";
+            matchStat3Value = $"{blueKills} : {redKills}";
+            matchSummaryBanner = $"{matchOutcomeHeadline} — WINNER: {matchWinnerDisplayName}\nBLUE {blueKills} vs {redKills} RED  |  Kills: {kills}  |  Damage: {dmg:0}";
+
+            BeginMatchOutcomeSequence();
         }
 
         private void OnKillFeedLine(string line)
@@ -263,6 +606,19 @@ namespace SixArena.UI
 
             if (killFeedText != null)
                 killFeedText.text = string.Join("\n", killFeedLines);
+        }
+
+        private void OnLocalKnockConfirmed(string victimName)
+        {
+            killBannerTimer = 2.6f;
+            killBannerTier = 1;
+            killBannerHeadshot = false;
+            killBannerTitle = "ENEMY KNOCKED DOWN";
+            killBannerSubtitle = string.IsNullOrWhiteSpace(victimName) ? "TARGET DOWN" : $"{victimName} is down";
+
+            AudioClip knockClip = CombatEffectsService.GetKnockNotificationClip();
+            if (knockClip != null && AudioManager.Instance != null)
+                AudioManager.Instance.PlayUiClip(knockClip, 0.42f);
         }
 
         private void OnLocalEliminatedSpectating(int placement, int totalPlayers, float survivalSeconds)
@@ -279,32 +635,34 @@ namespace SixArena.UI
 
         private void OnLocalMatchEnded(ulong winnerClientId, int placement, int totalPlayers, float survivalSeconds)
         {
-            isEliminatedSpectating = false;
-            matchEndedVisible = true;
+            if (matchEndedVisible || matchOutcomeBannerActive)
+                return;
+
             int kills = localNet != null ? localNet.NetKills.Value : 0;
             float dmg = localNet != null ? localNet.NetDamageDealt.Value : 0f;
             string winnerName = MatchManager.Instance != null ? MatchManager.Instance.NetWinnerName.Value.ToString() : string.Empty;
+            if (string.IsNullOrEmpty(winnerName) && placement == 1)
+                winnerName = localNet != null ? localNet.NetPlayerName.Value.ToString() : SixArena.Settings.PlayerProfileService.Settings.playerName;
+            if (string.IsNullOrEmpty(winnerName))
+                winnerName = "SURVIVOR";
 
-            if (placement == 1)
-            {
-                matchSummaryBanner = $"VICTORY ROYALE (#1/{totalPlayers})\nKills: {kills}  |  Damage: {dmg:0}  |  Survived: {survivalSeconds:0}s";
-            }
-            else if (winnerClientId != ulong.MaxValue && !string.IsNullOrEmpty(winnerName))
-            {
-                matchSummaryBanner = $"MATCH OVER — WINNER: {winnerName}\nYour Kills: {kills}  |  Damage: {dmg:0}  |  Survived: {survivalSeconds:0}s";
-            }
-            else
-            {
-                matchSummaryBanner = $"ELIMINATED (#{placement}/{totalPlayers})\nKills: {kills}  |  Damage: {dmg:0}  |  Survived: {survivalSeconds:0}s";
-            }
+            bool isVictory = placement == 1;
+            matchOutcomeIsVictory = isVictory;
+            matchOutcomeIsDraw = false;
+            matchOutcomeHeadline = isVictory ? "VICTORY ROYALE!" : "DEFEAT";
+            matchWinnerDisplayName = winnerName;
+            matchStat1Label = "ELIMINATIONS";
+            matchStat1Value = kills.ToString();
+            matchStat2Label = "DAMAGE DEALT";
+            matchStat2Value = $"{dmg:0}";
+            matchStat3Label = "RANK / TIME";
+            matchStat3Value = $"#{placement}/{totalPlayers} ({survivalSeconds:0}s)";
 
-            if (matchResultPanel != null)
-                matchResultPanel.SetActive(true);
-            if (matchResultText != null)
-                matchResultText.text = matchSummaryBanner;
+            matchSummaryBanner = isVictory
+                ? $"VICTORY ROYALE (#1/{totalPlayers}) — WINNER: {winnerName}\nKills: {kills}  |  Damage: {dmg:0}  |  Survived: {survivalSeconds:0}s"
+                : $"DEFEAT (#{placement}/{totalPlayers}) — WINNER: {winnerName}\nYour Kills: {kills}  |  Damage: {dmg:0}  |  Survived: {survivalSeconds:0}s";
 
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
+            BeginMatchOutcomeSequence();
         }
 
         private void UpdateBoundTexts()
@@ -314,7 +672,10 @@ namespace SixArena.UI
             if (armorText != null && localHealth != null)
                 armorText.text = $"ARMOR {localHealth.CurrentArmor:0}/{localHealth.MaximumArmor:0}";
             if (ammoText != null && localWeapon != null)
-                ammoText.text = $"{localWeapon.MagazineAmmo} / {localWeapon.ReserveAmmo}";
+            {
+                string reserveLabel = localWeapon.HasUnlimitedAmmo ? "∞" : localWeapon.ReserveAmmo.ToString();
+                ammoText.text = $"{localWeapon.MagazineAmmo} / {reserveLabel}";
+            }
             if (weaponText != null && localWeapon != null)
                 weaponText.text = localWeapon.ActiveStats != null ? localWeapon.ActiveStats.displayName : "Weapon";
 
@@ -325,8 +686,16 @@ namespace SixArena.UI
 
             if (zoneTimerText != null && ZoneManager.Instance != null)
             {
-                string state = ZoneManager.Instance.IsShrinking ? "SHRINKING" : "SAFE";
-                zoneTimerText.text = $"ZONE {ZoneManager.Instance.PhaseIndex + 1} [{state}] {ZoneManager.Instance.PhaseTimer:0}s";
+                bool isTdm = MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch;
+                if (isTdm || !ZoneManager.Instance.IsZoneActive)
+                {
+                    zoneTimerText.text = string.Empty;
+                }
+                else
+                {
+                    string state = ZoneManager.Instance.IsShrinking ? "SHRINKING" : "SAFE";
+                    zoneTimerText.text = $"ZONE {ZoneManager.Instance.PhaseIndex + 1} [{state}] {ZoneManager.Instance.PhaseTimer:0}s";
+                }
             }
 
             if (compassText != null && localCamera != null)
@@ -343,6 +712,13 @@ namespace SixArena.UI
 
             float cx = Screen.width * 0.5f;
             float cy = Screen.height * 0.5f;
+
+            if (dropSequenceActive)
+            {
+                DrawDropIntroLogoAndCountdown(cx, cy);
+                return;
+            }
+
             float scopeBlend = localWeapon != null ? localWeapon.ScopeBlend : 0f;
 
             if (scopeBlend > 0.08f)
@@ -352,6 +728,11 @@ namespace SixArena.UI
             DrawDamageAndHealEffects(cx, cy);
             DrawFloatingDamagePopups();
             DrawVisibleRemotePlayerNameplates();
+            DrawGrenadeWarnings(cx, cy);
+
+            if (localHealth != null && localHealth.IsKnockedDown
+                && SmartTrainingBot.TryGetTeammateReviveProgress(out float reviveProgress))
+                DrawReviveProgressCircle(cx, cy, reviveProgress);
 
             if (scopeBlend < 0.65f)
             {
@@ -373,8 +754,14 @@ namespace SixArena.UI
             GUI.color = Color.white;
 
             DrawTopLeftBadges();
-            DrawTopCompass(cx);
+            if (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch)
+                DrawTdmTopScoreboard(cx);
+            else
+                DrawTopCompass(cx);
             DrawTopRightMiniMapAndZone();
+
+            if (killBannerTimer > 0f)
+                DrawKillNotificationBanner(cx);
 
             if (localHealth != null)
                 DrawBottomCenterHealthAndArmor(cx);
@@ -397,7 +784,8 @@ namespace SixArena.UI
             if (localInteraction != null && !string.IsNullOrEmpty(localInteraction.CurrentPrompt))
                 GUI.Box(new Rect(cx - 120f, cy + 45f, 240f, 28f), localInteraction.CurrentPrompt, boxStyle);
 
-            if (ZoneManager.Instance != null && ZoneManager.Instance.IsZoneActive && localHealth != null &&
+            bool isTdmHud = MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch;
+            if (!isTdmHud && ZoneManager.Instance != null && ZoneManager.Instance.IsZoneActive && localHealth != null &&
                 !ZoneManager.Instance.IsPositionInSafeZone(localHealth.transform.position))
             {
                 DrawSolidRect(new Rect(cx - 155f, 58f, 310f, 24f), new Color(0.05f, 0.2f, 0.45f, 0.85f));
@@ -410,16 +798,12 @@ namespace SixArena.UI
 
             if (localHealth != null && localHealth.IsDead && !matchEndedVisible)
             {
-                if (MatchManager.Instance == null)
+                if (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch)
                 {
-                    Rect deathCard = new Rect(cx - 170f, cy - 58f, 340f, 126f);
-                    DrawSolidRect(deathCard, new Color(0.06f, 0.04f, 0.05f, 0.90f));
-                    DrawBorderRect(deathCard, new Color(0.95f, 0.24f, 0.20f, 0.85f));
-                    DrawShadowLabel(new Rect(deathCard.x, deathCard.y + 14f, deathCard.width, 28f), "ELIMINATED", badgeValueStyle, new Color(1f, 0.32f, 0.28f));
-                    DrawShadowLabel(new Rect(deathCard.x, deathCard.y + 42f, deathCard.width, 22f), "You Were Eliminated — Return to Lobby", centeredLabelStyle, new Color(0.85f, 0.88f, 0.92f));
-
-                    if (GUI.Button(new Rect(cx - 95f, deathCard.y + 76f, 190f, 32f), "RETURN TO LOBBY", buttonStyle))
-                        GameManager.Instance?.ReturnToLobby();
+                    Rect respRect = new Rect(cx - 210f, cy - 35f, 420f, 64f);
+                    DrawSolidRect(respRect, new Color(0.05f, 0.08f, 0.14f, 0.88f));
+                    DrawBorderRect(respRect, new Color(0.24f, 0.84f, 1f, 0.85f));
+                    DrawShadowLabel(respRect, $"ELIMINATED — RESPAWNING IN {tdmRespawnRemaining:0.0}s", badgeValueStyle, new Color(0.98f, 0.84f, 0.34f));
                 }
                 else
                 {
@@ -444,14 +828,44 @@ namespace SixArena.UI
             if (showPauseSettings)
                 DrawSettingsOverlay(cx, cy);
 
+            if (matchOutcomeBannerActive)
+                DrawMatchOutcomeSplash(cx, cy);
+
             if (matchEndedVisible)
+                DrawMatchEndScreen(cx, cy);
+
+            GUI.color = Color.white;
+        }
+
+        private void DrawReviveProgressCircle(float cx, float cy, float progress)
+        {
+            const float diameter = 104f;
+            const int segments = 48;
+            Rect circle = new Rect(cx - diameter * 0.5f, cy - diameter * 0.5f, diameter, diameter);
+            if (countdownCircleTex != null)
+                GUI.DrawTexture(circle, countdownCircleTex, ScaleMode.ScaleToFit);
+
+            int litSegments = Mathf.Clamp(Mathf.CeilToInt(Mathf.Clamp01(progress) * segments), 0, segments);
+            Color previousColor = GUI.color;
+            Color arcColor = new Color(0.24f, 0.86f, 1f, 1f);
+            for (int i = 0; i < litSegments; i++)
             {
-                GUI.Box(new Rect(cx - 180f, cy - 60f, 360f, 130f), matchSummaryBanner, boxStyle);
-                if (GUI.Button(new Rect(cx - 80f, cy + 25f, 160f, 32f), "Return to Lobby", buttonStyle))
-                    GameManager.Instance?.ReturnToLobby();
+                float angle = -90f + i * (360f / segments);
+                float radians = angle * Mathf.Deg2Rad;
+                Vector2 point = new Vector2(cx + Mathf.Cos(radians) * 45f, cy + Mathf.Sin(radians) * 45f);
+                Rect tick = new Rect(point.x - 2f, point.y - 4f, 4f, 8f);
+                Matrix4x4 previousMatrix = GUI.matrix;
+                GUIUtility.RotateAroundPivot(angle, tick.center);
+                GUI.color = arcColor;
+                DrawSolidRect(tick, arcColor);
+                GUI.matrix = previousMatrix;
             }
 
             GUI.color = Color.white;
+            int secondsRemaining = Mathf.CeilToInt((1f - Mathf.Clamp01(progress)) * 3f);
+            DrawShadowLabel(new Rect(cx - 31f, cy - 17f, 62f, 34f), $"{secondsRemaining}s", boldLabelStyle, Color.white);
+            DrawShadowLabel(new Rect(cx - 65f, cy + diameter * 0.5f + 7f, 130f, 24f), "ALLY REVIVING", centeredLabelStyle, arcColor);
+            GUI.color = previousColor;
         }
 
         private void DrawInventoryOverlay(float cx, float cy)
@@ -475,25 +889,32 @@ namespace SixArena.UI
         private void DrawSettingsOverlay(float cx, float cy)
         {
             PlayerUserSettings s = PlayerProfileService.Settings;
-            GUI.Box(new Rect(cx - 180f, cy - 150f, 360f, 300f), "SETTINGS [ESC]", boxStyle);
+            GUI.Box(new Rect(cx - 195f, cy - 175f, 390f, 350f), "SETTINGS [ESC]", boxStyle);
 
-            GUI.Label(new Rect(cx - 155f, cy - 110f, 140f, 24f), $"Mouse Sens: {s.mouseSensitivity:F2}", labelStyle);
-            s.mouseSensitivity = GUI.HorizontalSlider(new Rect(cx - 10f, cy - 104f, 150f, 20f), s.mouseSensitivity, 0.2f, 4.0f);
+            GUI.Label(new Rect(cx - 170f, cy - 135f, 160f, 24f), $"Mouse Sens: {s.mouseSensitivity:F2}", labelStyle);
+            s.mouseSensitivity = GUI.HorizontalSlider(new Rect(cx - 5f, cy - 129f, 170f, 20f), s.mouseSensitivity, 0.2f, 4.0f);
 
-            GUI.Label(new Rect(cx - 155f, cy - 75f, 140f, 24f), $"Volume: {s.masterVolume:F2}", labelStyle);
-            s.masterVolume = GUI.HorizontalSlider(new Rect(cx - 10f, cy - 69f, 150f, 20f), s.masterVolume, 0f, 1f);
+            GUI.Label(new Rect(cx - 170f, cy - 102f, 160f, 24f), $"ADS Scope Sens: {s.adsSensitivityMultiplier:F2}", labelStyle);
+            s.adsSensitivityMultiplier = GUI.HorizontalSlider(new Rect(cx - 5f, cy - 96f, 170f, 20f), s.adsSensitivityMultiplier, 0.2f, 1.5f);
 
-            if (GUI.Button(new Rect(cx - 155f, cy - 35f, 310f, 28f), $"Toggle Default View: {(s.defaultFirstPerson ? "FPS" : "TPS")}", buttonStyle))
+            GUI.Label(new Rect(cx - 170f, cy - 69f, 160f, 24f), $"Master Volume: {s.masterVolume:F2}", labelStyle);
+            s.masterVolume = GUI.HorizontalSlider(new Rect(cx - 5f, cy - 63f, 170f, 20f), s.masterVolume, 0f, 1f);
+
+            if (GUI.Button(new Rect(cx - 170f, cy - 30f, 165f, 28f), $"View: {(s.defaultFirstPerson ? "FPS" : "TPS")}", buttonStyle))
             {
                 s.defaultFirstPerson = !s.defaultFirstPerson;
                 localCamera?.TogglePerspective();
             }
 
-            if (GUI.Button(new Rect(cx - 155f, cy + 5f, 150f, 28f), "Save & Resume", buttonStyle))
+            if (GUI.Button(new Rect(cx + 5f, cy - 30f, 165f, 28f), $"Invert Y: {(s.invertY ? "ON" : "OFF")}", buttonStyle))
+                s.invertY = !s.invertY;
+
+            if (GUI.Button(new Rect(cx - 170f, cy + 12f, 165f, 32f), "Save & Resume", buttonStyle))
             {
                 PlayerProfileService.SaveSettings(s);
                 localDriver?.ApplyUserSettings();
                 showPauseSettings = false;
+                localDriver?.SetUiOverlayOpen(showInventory);
                 if (localHealth != null && localHealth.IsDead && !matchEndedVisible)
                 {
                     Cursor.lockState = CursorLockMode.Locked;
@@ -503,12 +924,18 @@ namespace SixArena.UI
 
             bool isHostingMatch = NetworkSessionManager.Instance != null && NetworkSessionManager.Instance.IsHost && MatchManager.Instance != null;
             string exitLabel = isHostingMatch ? "Close Server" : "Return to Lobby";
-            if (GUI.Button(new Rect(cx + 5f, cy + 5f, 150f, 28f), exitLabel, buttonStyle))
+            if (GUI.Button(new Rect(cx + 5f, cy + 12f, 165f, 32f), exitLabel, buttonStyle))
             {
                 if (isHostingMatch)
                     MatchManager.Instance.HostForceCloseMatchServer();
                 else
                     GameManager.Instance?.ReturnToLobby();
+            }
+
+            if (GUI.Button(new Rect(cx - 170f, cy + 56f, 340f, 28f), "Resume Match", buttonStyle))
+            {
+                showPauseSettings = false;
+                localDriver?.SetUiOverlayOpen(showInventory);
             }
         }
 
@@ -521,10 +948,8 @@ namespace SixArena.UI
             bool isHolo = weaponId == WeaponId.SMG;
 
             float alpha = Mathf.Clamp01((scopeBlend - 0.08f) / 0.75f);
-            float breathX = isAwm8x ? Mathf.Sin(Time.time * 1.4f) * 3.5f * alpha : 0f;
-            float breathY = isAwm8x ? Mathf.Cos(Time.time * 2.1f) * 4.5f * alpha : 0f;
-            float scx = cx + breathX;
-            float scy = cy + breathY;
+            float scx = cx;
+            float scy = cy;
 
             float lensDiameter = Mathf.Min(Screen.width, Screen.height) * (isAwm8x ? 0.86f : (isHolo ? 0.54f : 0.62f));
             float lensRadius = lensDiameter * 0.5f;
@@ -636,8 +1061,22 @@ namespace SixArena.UI
         {
             float x = 16f;
             float y = 14f;
-            int alive = MatchManager.Instance != null ? MatchManager.Instance.NetAlivePlayers.Value : 1;
-            int kills = localNet != null ? localNet.NetKills.Value : 0;
+            int alive;
+            if (MatchManager.Instance != null)
+            {
+                alive = MatchManager.Instance.NetAlivePlayers.Value;
+            }
+            else
+            {
+                alive = 1;
+                for (int i = 0; i < SmartTrainingBot.ActiveBots.Count; i++)
+                {
+                    SmartTrainingBot bot = SmartTrainingBot.ActiveBots[i];
+                    if (bot != null && bot.Health != null && !bot.Health.IsDead)
+                        alive++;
+                }
+            }
+            int kills = localNet != null ? localNet.NetKills.Value : trainingKillCount;
 
             DrawStatBadge(new Rect(x, y, 68f, 40f), alive.ToString(), "ALIVE", new Color(0.95f, 0.96f, 0.98f));
             DrawStatBadge(new Rect(x + 74f, y, 68f, 40f), kills.ToString(), "KILLS", new Color(0.97f, 0.72f, 0.20f));
@@ -729,8 +1168,10 @@ namespace SixArena.UI
                 GUI.DrawTexture(mapRect, minimapTerrainTex, ScaleMode.StretchToFill);
 
             GetWorldBounds(out float minX, out float minZ, out float sizeX, out float sizeZ);
+            bool isTdm = MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch;
             ZoneManager zm = ZoneManager.Instance;
-            if (zm != null && zm.IsZoneActive)
+            bool showZone = !isTdm && zm != null && zm.IsZoneActive;
+            if (showZone)
             {
                 UpdateZoneOverlayTexture(minX, minZ, sizeX, sizeZ);
                 if (minimapZoneTex != null)
@@ -743,7 +1184,7 @@ namespace SixArena.UI
             Vector3 playerPos = GetPlayerWorldPosition();
             Vector2 playerMapPt = WorldToMinimapPoint(playerPos, mapRect, minX, minZ, sizeX, sizeZ);
 
-            if (zm != null && zm.IsZoneActive)
+            if (showZone)
             {
                 Vector3 nextCenter = zm.NextCenter;
                 float nextDist = Vector2.Distance(new Vector2(playerPos.x, playerPos.z), new Vector2(nextCenter.x, nextCenter.z));
@@ -751,6 +1192,30 @@ namespace SixArena.UI
                 {
                     Vector2 safeMapPt = WorldToMinimapPoint(nextCenter, mapRect, minX, minZ, sizeX, sizeZ);
                     DrawDottedGuideLine(playerMapPt, safeMapPt, 8);
+                }
+            }
+
+            for (int b = 0; b < SmartTrainingBot.ActiveBots.Count; b++)
+            {
+                SmartTrainingBot bot = SmartTrainingBot.ActiveBots[b];
+                if (bot == null || (bot.Health != null && bot.Health.IsDead))
+                    continue;
+                Vector2 botPt = WorldToMinimapPoint(bot.transform.position, mapRect, minX, minZ, sizeX, sizeZ);
+                DrawSolidRect(new Rect(botPt.x - 4f, botPt.y - 4f, 8f, 8f), Color.white);
+                DrawSolidRect(new Rect(botPt.x - 3f, botPt.y - 3f, 6f, 6f), new Color(1f, 0.24f, 0.20f));
+            }
+
+            if (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch && localNet != null)
+            {
+                var netPlayers = PlayerNetworkController.ActivePlayers;
+                for (int i = 0; i < netPlayers.Count; i++)
+                {
+                    PlayerNetworkController p = netPlayers[i];
+                    if (p == null || p.IsOwner || p.NetIsDead.Value || p.NetTeamId.Value != localNet.NetTeamId.Value)
+                        continue;
+                    Vector2 allyPt = WorldToMinimapPoint(p.transform.position, mapRect, minX, minZ, sizeX, sizeZ);
+                    DrawSolidRect(new Rect(allyPt.x - 4f, allyPt.y - 4f, 8f, 8f), Color.white);
+                    DrawSolidRect(new Rect(allyPt.x - 3f, allyPt.y - 3f, 6f, 6f), new Color(0.20f, 0.86f, 1f));
                 }
             }
 
@@ -771,7 +1236,7 @@ namespace SixArena.UI
             // Zone Timer & Safe Distance Footer
             float fy = mapRect.yMax + 6f;
             float fw = cardW - pad * 2f;
-            if (zm != null && zm.IsZoneActive)
+            if (showZone)
             {
                 bool shrinking = zm.IsShrinking;
                 string phaseLabel = shrinking ? $"ZONE {zm.PhaseIndex + 1} CLOSING" : $"SAFE ZONE {zm.PhaseIndex + 1}";
@@ -785,17 +1250,20 @@ namespace SixArena.UI
                 DrawSolidRect(new Rect(cardX + pad, fy + 21f, fw, 5f), new Color(1f, 1f, 1f, 0.14f));
                 DrawSolidRect(new Rect(cardX + pad, fy + 21f, fw * barProgress, 5f), phaseColor);
 
-                bool inCurrentSafe = zm.IsPositionInSafeZone(playerPos);
+                bool zoneClosed = zm.CurrentRadius <= 0.05f;
+                bool inCurrentSafe = !zoneClosed && zm.IsPositionInSafeZone(playerPos);
                 float distToNextEdge = Vector2.Distance(
                     new Vector2(playerPos.x, playerPos.z),
                     new Vector2(zm.NextCenter.x, zm.NextCenter.z)) - zm.NextRadius;
 
-                string statusMsg = distToNextEdge <= 0f
-                    ? "INSIDE NEXT SAFE ZONE"
-                    : $"SAFE RING: {distToNextEdge:0}m";
-                Color statusCol = distToNextEdge <= 0f
-                    ? new Color(0.36f, 0.90f, 0.52f)
-                    : (inCurrentSafe ? new Color(1f, 0.84f, 0.36f) : new Color(1f, 0.42f, 0.36f));
+                string statusMsg = zoneClosed
+                    ? "ZONE CLOSED — EVERYWHERE STORM"
+                    : (distToNextEdge <= 0f ? "INSIDE NEXT SAFE ZONE" : $"SAFE RING: {distToNextEdge:0}m");
+                Color statusCol = zoneClosed
+                    ? new Color(1f, 0.32f, 0.30f)
+                    : (distToNextEdge <= 0f
+                        ? new Color(0.36f, 0.90f, 0.52f)
+                        : (inCurrentSafe ? new Color(1f, 0.84f, 0.36f) : new Color(1f, 0.42f, 0.36f)));
                 DrawShadowLabel(new Rect(cardX + pad, fy + 31f, fw, 18f), statusMsg, labelStyle, statusCol);
 
                 // Legend dots
@@ -808,7 +1276,8 @@ namespace SixArena.UI
             }
             else
             {
-                DrawShadowLabel(new Rect(cardX + pad, fy + 10f, fw, 20f), "MINIMAP ACTIVE (BLUE = YOU)", labelStyle, new Color(0.75f, 0.88f, 1f));
+                string footerText = isTdm ? "TEAM DEATHMATCH - NO SAFE ZONE" : "MINIMAP ACTIVE (BLUE = YOU)";
+                DrawShadowLabel(new Rect(cardX + pad, fy + 10f, fw, 20f), footerText, labelStyle, new Color(0.75f, 0.88f, 1f));
             }
         }
 
@@ -840,12 +1309,12 @@ namespace SixArena.UI
             DrawSolidRect(new Rect(left, hpY, barW, hpH), new Color(0.06f, 0.09f, 0.14f, 0.90f));
 
             Color hpColor;
-            if (localHealth.IsKnockedDown || hp <= 25f)
+            if (localHealth.IsKnockedDown || hpFrac <= 0.25f)
             {
                 float pulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 8f);
                 hpColor = new Color(0.95f * pulse, 0.22f, 0.20f, 0.96f);
             }
-            else if (hp <= 60f)
+            else if (hpFrac <= 0.60f)
             {
                 hpColor = new Color(0.96f, 0.65f, 0.16f, 0.96f);
             }
@@ -907,22 +1376,51 @@ namespace SixArena.UI
             // Legend micro strip
             DrawShadowLabel(
                 new Rect(rightX, bottomY - 17f, panelW, 16f),
-                "[1/2] Swap   [X] Holster   [R] Reload   [RMB/Q] Scope   [I] Bag",
+                "[1/2] Guns  [3/V] Knife  [4/G] Frag  [R] Reload  [RMB/Q] Scope",
                 badgeTitleStyle,
                 new Color(0.72f, 0.80f, 0.90f));
+
+            // Compact Knife [3] & Grenade [4] tactical pills above Primary card
+            float halfW = (panelW - 6f) * 0.5f;
+            bool knifeActive = localWeapon.ActiveSlot == WeaponSlot.Melee;
+            bool nadeActive = localWeapon.ActiveSlot == WeaponSlot.Throwable;
+            int nadesLeft = localWeapon.GrenadeCount;
+            int maxNades = localWeapon.MaxGrenadeCount;
+
+            Rect knifeRect = new Rect(rightX, bottomY - 124f, halfW, 24f);
+            DrawSolidRect(knifeRect, knifeActive ? new Color(0.14f, 0.24f, 0.36f, 0.94f) : new Color(0.05f, 0.08f, 0.13f, 0.80f));
+            DrawBorderRect(knifeRect, knifeActive ? new Color(0.28f, 0.92f, 1f, 0.85f) : new Color(1f, 1f, 1f, 0.14f));
+            DrawShadowLabel(new Rect(knifeRect.x + 6f, knifeRect.y + 3f, halfW - 12f, 18f), "[3/V] KNIFE READY", badgeTitleStyle, knifeActive ? new Color(0.32f, 0.94f, 1f) : new Color(0.80f, 0.86f, 0.95f));
+
+            Rect nadeRect = new Rect(rightX + halfW + 6f, bottomY - 124f, halfW, 24f);
+            Color nadeCol = nadesLeft > 0 ? (nadeActive ? new Color(1f, 0.65f, 0.22f) : new Color(0.95f, 0.78f, 0.38f)) : new Color(0.55f, 0.55f, 0.60f);
+            DrawSolidRect(nadeRect, nadeActive ? new Color(0.28f, 0.16f, 0.08f, 0.94f) : new Color(0.05f, 0.08f, 0.13f, 0.80f));
+            DrawBorderRect(nadeRect, nadeActive ? new Color(1f, 0.55f, 0.20f, 0.90f) : new Color(1f, 1f, 1f, 0.14f));
+            DrawShadowLabel(new Rect(nadeRect.x + 6f, nadeRect.y + 3f, halfW - 12f, 18f), $"[4/G] FRAG x{nadesLeft}/{maxNades}", badgeTitleStyle, nadeCol);
 
             // Dual Weapon Cards (Secondary at bottom, Primary above it)
             DrawWeaponSlotCard(new Rect(rightX, bottomY - 56f, panelW, 34f), 2, localWeapon.SecondarySlotWeapon, localWeapon.ActiveSlot == WeaponSlot.Secondary);
             DrawWeaponSlotCard(new Rect(rightX, bottomY - 94f, panelW, 34f), 1, localWeapon.PrimarySlotWeapon, localWeapon.ActiveSlot == WeaponSlot.Primary);
 
-            // Ammo Readout Pill right above gun cards
-            Rect ammoRect = new Rect(rightX, bottomY - 144f, panelW, 44f);
+            // Ammo Readout Pill right above tactical cards
+            Rect ammoRect = new Rect(rightX, bottomY - 174f, panelW, 44f);
             DrawSolidRect(ammoRect, new Color(0.06f, 0.09f, 0.15f, 0.88f));
             DrawBorderRect(ammoRect, localWeapon.IsUnarmed ? new Color(0.97f, 0.72f, 0.22f, 0.55f) : new Color(1f, 1f, 1f, 0.20f));
 
             if (localWeapon.IsUnarmed)
             {
-                DrawShadowLabel(new Rect(ammoRect.x + 12f, ammoRect.y + 11f, ammoRect.width - 24f, 22f), "UNARMED HANDS — Press [1] or [2]", boldLabelStyle, new Color(1f, 0.84f, 0.34f));
+                DrawShadowLabel(new Rect(ammoRect.x + 12f, ammoRect.y + 11f, ammoRect.width - 24f, 22f), "UNARMED HANDS — Press [1], [2], [3] or [4]", boldLabelStyle, new Color(1f, 0.84f, 0.34f));
+            }
+            else if (knifeActive)
+            {
+                DrawShadowLabel(new Rect(ammoRect.x + 10f, ammoRect.y + 4f, 200f, 20f), "COMBAT KNIFE", boldLabelStyle, new Color(0.32f, 0.92f, 1f));
+                DrawShadowLabel(new Rect(ammoRect.x + 10f, ammoRect.y + 23f, 260f, 16f), "MELEE — [LMB] or [V] SLASH (70 DMG)", badgeTitleStyle, new Color(0.75f, 0.88f, 0.98f));
+            }
+            else if (nadeActive)
+            {
+                DrawShadowLabel(new Rect(ammoRect.x + 10f, ammoRect.y + 4f, 200f, 20f), "M67 FRAG GRENADE", boldLabelStyle, new Color(1f, 0.65f, 0.25f));
+                DrawShadowLabel(new Rect(ammoRect.x + 10f, ammoRect.y + 23f, 225f, 16f), "HOLD [LMB] AIM • [RMB] ZOOM", badgeTitleStyle, new Color(0.95f, 0.88f, 0.78f));
+                DrawShadowLabel(new Rect(ammoRect.x + 235f, ammoRect.y + 6f, 80f, 32f), $"{nadesLeft}/{maxNades}", ammoMagStyle, nadesLeft > 0 ? Color.white : Color.red);
             }
             else
             {
@@ -936,7 +1434,8 @@ namespace SixArena.UI
                 DrawShadowLabel(new Rect(ammoRect.x + 10f, ammoRect.y + 23f, 120f, 16f), fireMode, badgeTitleStyle, new Color(0.65f, 0.78f, 0.92f));
 
                 DrawShadowLabel(new Rect(ammoRect.x + 175f, ammoRect.y + 4f, 70f, 34f), mag.ToString(), ammoMagStyle, magCol);
-                DrawShadowLabel(new Rect(ammoRect.x + 245f, ammoRect.y + 13f, 72f, 22f), $"/ {localWeapon.ReserveAmmo}", ammoReserveStyle, new Color(0.75f, 0.82f, 0.90f));
+                string reserveText = localWeapon.HasUnlimitedAmmo ? "/ ∞" : $"/ {localWeapon.ReserveAmmo}";
+                DrawShadowLabel(new Rect(ammoRect.x + 245f, ammoRect.y + 13f, 72f, 22f), reserveText, ammoReserveStyle, new Color(0.75f, 0.82f, 0.90f));
             }
         }
 
@@ -952,7 +1451,8 @@ namespace SixArena.UI
             string wName = slotWeapon?.stats != null ? slotWeapon.stats.displayName : "EMPTY SLOT";
             string wCat = slotWeapon?.stats != null ? slotWeapon.stats.categoryLabel.ToUpperInvariant() : "--";
             string state = isEquipped ? "EQUIPPED" : (slotWeapon?.stats != null ? "ON BACK" : "");
-            string slotAmmo = slotWeapon?.stats != null ? $"{slotWeapon.magazineAmmo}/{slotWeapon.reserveAmmo}" : "";
+            bool infAmmo = localWeapon != null && localWeapon.HasUnlimitedAmmo;
+            string slotAmmo = slotWeapon?.stats != null ? $"{slotWeapon.magazineAmmo}/{(infAmmo ? "∞" : slotWeapon.reserveAmmo.ToString())}" : "";
 
             DrawShadowLabel(new Rect(rect.x + 10f, rect.y + 6f, 24f, 22f), $"[{slotNum}]", boldLabelStyle, accent);
             DrawShadowLabel(new Rect(rect.x + 36f, rect.y + 6f, 145f, 22f), wName, isEquipped ? boldLabelStyle : labelStyle, isEquipped ? Color.white : new Color(0.75f, 0.82f, 0.90f));
@@ -962,6 +1462,9 @@ namespace SixArena.UI
 
         private void DrawOutsideZoneEdgeEffect()
         {
+            if (MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch)
+                return;
+
             ZoneManager zm = ZoneManager.Instance;
             if (zm == null || !zm.IsZoneActive || localHealth == null || zm.IsPositionInSafeZone(localHealth.transform.position))
                 return;
@@ -1065,27 +1568,279 @@ namespace SixArena.UI
                 Vector3 worldTop = remote.transform.position + Vector3.up * 2.05f;
                 Vector3 toTarget = worldTop - cam.transform.position;
                 float dist = toTarget.magnitude;
-                if (dist > 22f || dist < 0.8f)
+                if (dist < 0.8f)
                     continue;
 
                 Vector3 sp = cam.WorldToScreenPoint(worldTop);
                 if (sp.z <= 0.5f)
                     continue;
 
-                // Only show nameplate when player has clear line-of-sight (no wallhacks)
-                if (Physics.Linecast(cam.transform.position, remote.transform.position + Vector3.up * 1.45f, out RaycastHit hit, ~0, QueryTriggerInteraction.Ignore))
-                {
-                    if (hit.transform != remote.transform && !hit.transform.IsChildOf(remote.transform) &&
-                        (localNet == null || (hit.transform != localNet.transform && !hit.transform.IsChildOf(localNet.transform))))
-                        continue;
-                }
-
                 float gx = sp.x;
                 float gy = Screen.height - sp.y;
-                const float w = 110f;
+                const float w = 120f;
                 string pName = remote.NetPlayerName.Value.ToString();
-                DrawShadowLabel(new Rect(gx - w * 0.5f, gy - 16f, w, 16f), pName, badgeTitleStyle, new Color(0.96f, 0.92f, 0.55f));
+                MatchManager match = MatchManager.Instance;
+                bool isAlly = match != null && match.IsTeamBasedMode && localNet != null && remote.NetTeamId.Value == localNet.NetTeamId.Value;
+                string teamPrefix = string.Empty;
+                if (match != null && match.IsTeamDeathmatch)
+                    teamPrefix = remote.NetTeamId.Value == 0 ? "[BLUE] " : "[RED] ";
+                else if (match != null && (match.CurrentMatchMode == MatchMode.BattleRoyaleDuo || match.CurrentMatchMode == MatchMode.BattleRoyaleSquad))
+                    teamPrefix = $"[SQUAD {remote.NetTeamId.Value + 1}] ";
+                string downTag = remote.NetIsKnockedDown.Value ? "  •  DOWN" : string.Empty;
+                Color nameColor = isAlly ? new Color(0.24f, 0.88f, 1f) : new Color(0.96f, 0.92f, 0.55f);
+                string tag = $"{teamPrefix}{pName}{downTag}";
+                DrawShadowLabel(new Rect(gx - w * 0.5f, gy - 16f, w, 16f), tag, badgeTitleStyle, nameColor);
             }
+
+            // Smart Training Bots overhead health bars (Training Mode only)
+            var bots = SmartTrainingBot.ActiveBots;
+            for (int i = 0; i < bots.Count; i++)
+            {
+                SmartTrainingBot bot = bots[i];
+                if (bot == null || bot.Health == null || bot.Health.IsDead)
+                    continue;
+                Vector3 botTop = bot.transform.position + Vector3.up * 2.08f;
+                if (Vector3.Distance(cam.transform.position, botTop) > 45f)
+                    continue;
+                Vector3 bsp = cam.WorldToScreenPoint(botTop);
+                if (bsp.z <= 0.5f)
+                    continue;
+
+                float gx = bsp.x;
+                float gy = Screen.height - bsp.y;
+                const float w = 84f;
+                float hpFrac = Mathf.Clamp01(bot.Health.CurrentHealth / Mathf.Max(1f, bot.Health.MaximumHealth));
+                DrawShadowLabel(new Rect(gx - w * 0.5f, gy - 17f, w, 15f), $"{bot.DisplayName} {bot.Health.CurrentHealth:0}", badgeTitleStyle, new Color(1f, 0.45f, 0.36f));
+                DrawSolidRect(new Rect(gx - w * 0.5f, gy, w, 7f), new Color(0.08f, 0.08f, 0.10f, 0.85f));
+                DrawSolidRect(new Rect(gx - w * 0.5f + 1f, gy + 1f, (w - 2f) * hpFrac, 5f), new Color(0.95f, 0.24f, 0.20f, 0.96f));
+                DrawBorderRect(new Rect(gx - w * 0.5f, gy, w, 7f), new Color(1f, 1f, 1f, 0.28f));
+            }
+        }
+
+        private void DrawGrenadeWarnings(float cx, float cy)
+        {
+            var grenades = GrenadeProjectile.ActiveGrenades;
+            if (grenades.Count == 0 || localHealth == null)
+                return;
+
+            Camera cam = localCamera != null && localCamera.PlayerCamera != null ? localCamera.PlayerCamera : Camera.main;
+            Vector3 playerPos = localHealth.transform.position;
+            float pulse = 0.65f + 0.35f * Mathf.Sin(Time.unscaledTime * 16f);
+
+            for (int i = 0; i < grenades.Count; i++)
+            {
+                GrenadeProjectile g = grenades[i];
+                if (g == null)
+                    continue;
+
+                float dist = Vector3.Distance(playerPos, g.transform.position);
+                if (dist > 22f)
+                    continue;
+
+                bool inBlastZone = dist <= g.ExplosionRadius;
+                Color alertBg = inBlastZone ? new Color(0.75f, 0.08f, 0.06f, 0.90f * pulse) : new Color(0.45f, 0.20f, 0.04f, 0.85f);
+                Color alertBorder = inBlastZone ? new Color(1f, 0.25f, 0.18f, 1f) : new Color(1f, 0.65f, 0.18f, 0.95f);
+
+                if (cam != null)
+                {
+                    Vector3 sp = cam.WorldToScreenPoint(g.transform.position + Vector3.up * 0.35f);
+                    if (sp.z > 0.3f && sp.x >= 40f && sp.x <= Screen.width - 40f && sp.y >= 40f && sp.y <= Screen.height - 40f)
+                    {
+                        float sx = sp.x;
+                        float sy = Screen.height - sp.y;
+                        Rect badge = new Rect(sx - 66f, sy - 38f, 132f, 34f);
+                        DrawSolidRect(badge, alertBg);
+                        DrawBorderRect(badge, alertBorder);
+                        DrawShadowLabel(badge, $"[!] GRENADE {dist:0.0}m\n{g.FuseRemaining:0.0}s", badgeTitleStyle, Color.white);
+                        continue;
+                    }
+                }
+
+                // Off-screen / behind directional indicator ring around crosshair so player always knows
+                Vector3 toNade = (g.transform.position - playerPos);
+                toNade.y = 0f;
+                Vector3 camFwd = cam != null ? Vector3.ProjectOnPlane(cam.transform.forward, Vector3.up).normalized : localHealth.transform.forward;
+                float signedAng = Vector3.SignedAngle(camFwd, toNade.normalized, Vector3.up) * Mathf.Deg2Rad;
+                float indX = cx + Mathf.Sin(signedAng) * 135f;
+                float indY = cy - Mathf.Cos(signedAng) * 105f;
+                Rect dirRect = new Rect(indX - 68f, indY - 16f, 136f, 32f);
+                DrawSolidRect(dirRect, alertBg);
+                DrawBorderRect(dirRect, alertBorder);
+                DrawShadowLabel(dirRect, $"[!] FRAG NEAR ({dist:0.0}m)", badgeTitleStyle, Color.white);
+            }
+        }
+
+        private void DrawDropIntroLogoAndCountdown(float cx, float cy)
+        {
+            // Background-less drop intro: circular counter at top, larger 6Arena logo in center, no mode/extra details
+            EnsureEffectTextures();
+
+            int sec = Mathf.Max(1, Mathf.CeilToInt(dropCountdownRemaining));
+            const float circleSize = 96f;
+            Rect circleRect = new Rect(cx - circleSize * 0.5f, 22f, circleSize, circleSize);
+            if (countdownCircleTex != null)
+                GUI.DrawTexture(circleRect, countdownCircleTex, ScaleMode.ScaleToFit);
+
+            DrawShadowLabel(circleRect, sec.ToString(), dropTimerStyle, new Color(1f, 0.86f, 0.26f));
+
+            if (logoBannerTex != null)
+            {
+                GUI.DrawTexture(new Rect(cx - 250f, cy - 125f, 500f, 250f), logoBannerTex, ScaleMode.ScaleToFit);
+            }
+            else
+            {
+                DrawShadowLabel(new Rect(cx - 280f, cy - 50f, 560f, 100f), "6 - A R E N A", dropLogoTextStyle, new Color(1f, 0.42f, 0.08f));
+            }
+        }
+
+        private void DrawMatchOutcomeSplash(float cx, float cy)
+        {
+            Color accent = matchOutcomeIsDraw
+                ? new Color(1f, 0.76f, 0.24f, 1f)
+                : (matchOutcomeIsVictory ? new Color(1f, 0.84f, 0.22f, 1f) : new Color(0.96f, 0.24f, 0.24f, 1f));
+
+            float elapsed = MatchOutcomeSplashDuration - Mathf.Max(0f, matchOutcomeSplashRemaining);
+            float alpha = Mathf.Clamp01(elapsed / 0.35f);
+
+            // Subtle translucent cinematic band so gameplay/final kill moment remains visible behind Victory/Defeat text
+            float bandH = 176f;
+            Rect band = new Rect(0f, cy - bandH * 0.5f, Screen.width, bandH);
+            DrawSolidRect(band, new Color(0.02f, 0.03f, 0.07f, 0.68f * alpha));
+            DrawSolidRect(new Rect(0f, band.y, Screen.width, 3f), new Color(accent.r, accent.g, accent.b, 0.92f * alpha));
+            DrawSolidRect(new Rect(0f, band.yMax - 3f, Screen.width, 3f), new Color(accent.r, accent.g, accent.b, 0.92f * alpha));
+
+            Color heroCol = new Color(accent.r, accent.g, accent.b, alpha);
+            DrawShadowLabel(new Rect(cx - 420f, band.y + 18f, 840f, 76f), matchOutcomeHeadline, outcomeHeroStyle, heroCol);
+
+            string subText = matchOutcomeIsDraw
+                ? $"RESULT: {matchWinnerDisplayName}"
+                : $"WINNER: {matchWinnerDisplayName.ToUpperInvariant()}";
+            DrawShadowLabel(new Rect(cx - 320f, band.y + 98f, 640f, 34f), subText, badgeValueStyle, new Color(0.96f, 0.97f, 1f, alpha));
+
+            int secLeft = Mathf.Max(1, Mathf.CeilToInt(matchOutcomeSplashRemaining));
+            DrawShadowLabel(new Rect(cx - 220f, band.y + 136f, 440f, 24f), $"MATCH SUMMARY IN {secLeft}s...", centeredLabelStyle, new Color(0.75f, 0.82f, 0.92f, 0.88f * alpha));
+        }
+
+        private void DrawMatchEndScreen(float cx, float cy)
+        {
+            DrawSolidRect(new Rect(0f, 0f, Screen.width, Screen.height), new Color(0.01f, 0.02f, 0.05f, 0.80f));
+
+            Color accent = matchOutcomeIsDraw
+                ? new Color(1f, 0.76f, 0.24f, 1f)
+                : (matchOutcomeIsVictory ? new Color(1f, 0.84f, 0.22f, 1f) : new Color(0.96f, 0.24f, 0.24f, 1f));
+
+            float w = 640f;
+            float h = 380f;
+            Rect panel = new Rect(cx - w * 0.5f, cy - h * 0.5f, w, h);
+            DrawSolidRect(panel, new Color(0.035f, 0.05f, 0.11f, 0.96f));
+            DrawBorderRect(panel, accent);
+            DrawSolidRect(new Rect(panel.x, panel.y, w, 6f), accent);
+
+            DrawShadowLabel(new Rect(panel.x, panel.y + 22f, w, 62f), matchOutcomeHeadline, endHeroStyle, accent);
+
+            // Winner Spotlight Banner
+            Rect winnerRect = new Rect(panel.x + 60f, panel.y + 96f, w - 120f, 44f);
+            DrawSolidRect(winnerRect, new Color(0.08f, 0.11f, 0.20f, 0.94f));
+            DrawBorderRect(winnerRect, new Color(accent.r, accent.g, accent.b, 0.65f));
+            string winnerText = matchOutcomeIsDraw
+                ? $"RESULT: {matchWinnerDisplayName}"
+                : $"WINNER: {matchWinnerDisplayName.ToUpperInvariant()}";
+            DrawShadowLabel(winnerRect, winnerText, badgeValueStyle, new Color(0.95f, 0.96f, 1f));
+
+            // 3 Stat Tiles
+            float tileW = 166f;
+            float gap = 16f;
+            float startX = cx - (tileW * 3f + gap * 2f) * 0.5f;
+            float tileY = panel.y + 160f;
+            DrawStatBadge(new Rect(startX, tileY, tileW, 74f), matchStat1Value, matchStat1Label, new Color(0.28f, 0.90f, 1f));
+            DrawStatBadge(new Rect(startX + tileW + gap, tileY, tileW, 74f), matchStat2Value, matchStat2Label, new Color(0.45f, 0.96f, 0.65f));
+            DrawStatBadge(new Rect(startX + (tileW + gap) * 2f, tileY, tileW, 74f), matchStat3Value, matchStat3Label, accent);
+
+            DrawShadowLabel(new Rect(panel.x + 24f, panel.y + 250f, w - 48f, 40f), matchSummaryBanner, centeredLabelStyle, new Color(0.78f, 0.84f, 0.94f));
+
+            if (GUI.Button(new Rect(cx - 125f, panel.y + 306f, 250f, 44f), "RETURN TO LOBBY", buttonStyle))
+                GameManager.Instance?.ReturnToLobby();
+        }
+
+        private void DrawTdmTopScoreboard(float cx)
+        {
+            MatchManager mm = MatchManager.Instance;
+            int blue = mm.NetTeamBlueKills.Value;
+            int red = mm.NetTeamRedKills.Value;
+            float timeLeft = Mathf.Max(0f, mm.NetMatchTimeRemaining.Value);
+            int mins = Mathf.FloorToInt(timeLeft / 60f);
+            int secs = Mathf.FloorToInt(timeLeft % 60f);
+
+            const float totalW = 360f;
+            float left = cx - totalW * 0.5f;
+            float top = 12f;
+            int localTeam = localNet != null ? localNet.NetTeamId.Value : 0;
+
+            // Blue Team Box
+            Rect blueRect = new Rect(left, top, 128f, 44f);
+            DrawSolidRect(blueRect, new Color(0.06f, 0.22f, 0.44f, 0.90f));
+            DrawBorderRect(blueRect, localTeam == 0 ? new Color(0.32f, 0.92f, 1f, 1f) : new Color(0.24f, 0.62f, 0.96f, 0.6f));
+            DrawShadowLabel(new Rect(blueRect.x + 8f, top + 4f, 68f, 16f), localTeam == 0 ? "BLUE [YOU]" : "BLUE", badgeTitleStyle, new Color(0.55f, 0.92f, 1f));
+            DrawShadowLabel(new Rect(blueRect.x + 70f, top + 5f, 50f, 34f), blue.ToString(), ammoMagStyle, Color.white);
+
+            // Center Clock Box
+            Rect clockRect = new Rect(left + 132f, top, 96f, 44f);
+            DrawSolidRect(clockRect, new Color(0.04f, 0.06f, 0.12f, 0.94f));
+            DrawBorderRect(clockRect, new Color(1f, 0.84f, 0.28f, 0.85f));
+            DrawShadowLabel(new Rect(clockRect.x, top + 2f, clockRect.width, 14f), "TDM 3v3", badgeTitleStyle, new Color(1f, 0.84f, 0.28f));
+            DrawShadowLabel(new Rect(clockRect.x, top + 16f, clockRect.width, 24f), $"{mins:00}:{secs:00}", badgeValueStyle, timeLeft <= 15f ? new Color(1f, 0.35f, 0.30f) : Color.white);
+
+            // Red Team Box
+            Rect redRect = new Rect(left + 232f, top, 128f, 44f);
+            DrawSolidRect(redRect, new Color(0.42f, 0.08f, 0.10f, 0.90f));
+            DrawBorderRect(redRect, localTeam == 1 ? new Color(1f, 0.55f, 0.48f, 1f) : new Color(0.95f, 0.26f, 0.26f, 0.6f));
+            DrawShadowLabel(new Rect(redRect.x + 8f, top + 5f, 50f, 34f), red.ToString(), ammoMagStyle, Color.white);
+            DrawShadowLabel(new Rect(redRect.x + 56f, top + 4f, 64f, 16f), localTeam == 1 ? "RED [YOU]" : "RED", badgeTitleStyle, new Color(1f, 0.65f, 0.60f));
+        }
+
+        private void DrawKillNotificationBanner(float cx)
+        {
+            float alpha = Mathf.Clamp01(killBannerTimer / 0.45f);
+            float elapsed = Mathf.Max(0f, 3.0f - killBannerTimer);
+            float pop = elapsed < 0.16f ? Mathf.Lerp(1.38f, 1.0f, elapsed / 0.16f) : 1.0f;
+
+            int tierIdx = Mathf.Clamp(killBannerTier - 1, 0, killBadgeTextures.Length - 1);
+            Texture2D badgeTex = killBadgeTextures[tierIdx];
+
+            Color tierAccent = killBannerTier switch
+            {
+                1 => new Color(0.24f, 0.86f, 1f, alpha),   // Electric Cyber Cyan (1 Kill - First Strike)
+                2 => new Color(0.38f, 0.72f, 1f, alpha),   // Neon Azure Blue (2 Kills - Double Annihilation)
+                3 => new Color(0.68f, 0.36f, 1f, alpha),   // Royal Violet (3 Kills - Triple Slaughter)
+                4 => new Color(0.84f, 0.28f, 1f, alpha),   // Arcane Magenta-Violet (4 Kills - Quad Dominance)
+                _ => new Color(1f, 0.42f, 0.96f, alpha)    // Mythic Crown Glow (5+ Kills - Rampage)
+            };
+
+            // Larger crisp cyber-skull emblem badge popping cleanly above banner
+            float badgeSize = 118f * pop;
+            float topY = 58f;
+            if (badgeTex != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, alpha);
+                GUI.DrawTexture(new Rect(cx - badgeSize * 0.5f, topY, badgeSize, badgeSize), badgeTex, ScaleMode.ScaleToFit);
+                GUI.color = Color.white;
+                topY += badgeSize - 12f;
+            }
+            else
+            {
+                topY = 82f;
+            }
+
+            float bannerW = 420f;
+            Rect banner = new Rect(cx - bannerW * 0.5f, topY, bannerW, 56f);
+            DrawSolidRect(banner, new Color(0.032f, 0.042f, 0.095f, 0.94f * alpha));
+            DrawBorderRect(banner, tierAccent);
+            DrawSolidRect(new Rect(banner.x, banner.y, 8f, banner.height), tierAccent);
+            DrawSolidRect(new Rect(banner.xMax - 8f, banner.y, 8f, banner.height), tierAccent);
+            DrawSolidRect(new Rect(banner.x, banner.y, banner.width, 3f), tierAccent);
+
+            DrawShadowLabel(new Rect(banner.x, banner.y + 6f, banner.width, 26f), killBannerTitle, badgeValueStyle, tierAccent);
+            DrawShadowLabel(new Rect(banner.x, banner.y + 31f, banner.width, 18f), killBannerSubtitle, badgeTitleStyle, new Color(0.86f, 0.90f, 0.94f, alpha));
         }
 
         private void EnsureEffectTextures()
@@ -1133,6 +1888,35 @@ namespace SixArena.UI
                 }
                 damageArrowTex.SetPixels32(px);
                 damageArrowTex.Apply(false);
+            }
+
+            if (countdownCircleTex == null)
+            {
+                const int size = 128;
+                countdownCircleTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                countdownCircleTex.wrapMode = TextureWrapMode.Clamp;
+                Color32[] px = new Color32[size * size];
+                float half = (size - 1) * 0.5f;
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        float dx = (x - half) / half;
+                        float dy = (y - half) / half;
+                        float r = Mathf.Sqrt(dx * dx + dy * dy);
+                        Color32 c = new Color32(0, 0, 0, 0);
+                        if (r <= 0.96f)
+                        {
+                            if (r >= 0.86f)
+                                c = new Color32(255, 204, 48, 238); // Crisp golden-amber circle ring
+                            else
+                                c = new Color32(12, 16, 28, 215);   // Sleek dark translucent circle interior
+                        }
+                        px[y * size + x] = c;
+                    }
+                }
+                countdownCircleTex.SetPixels32(px);
+                countdownCircleTex.Apply(false);
             }
         }
 
@@ -1203,6 +1987,26 @@ namespace SixArena.UI
                 fontSize = 13,
                 fontStyle = FontStyle.Bold
             };
+            dropTimerStyle = new GUIStyle(ammoMagStyle)
+            {
+                fontSize = 54,
+                alignment = TextAnchor.MiddleCenter
+            };
+            dropLogoTextStyle = new GUIStyle(ammoMagStyle)
+            {
+                fontSize = 68,
+                alignment = TextAnchor.MiddleCenter
+            };
+            outcomeHeroStyle = new GUIStyle(ammoMagStyle)
+            {
+                fontSize = 62,
+                alignment = TextAnchor.MiddleCenter
+            };
+            endHeroStyle = new GUIStyle(ammoMagStyle)
+            {
+                fontSize = 48,
+                alignment = TextAnchor.MiddleCenter
+            };
         }
 
         private void EnsureMinimapAssets()
@@ -1225,6 +2029,7 @@ namespace SixArena.UI
 
         private void BakeMinimapTerrainTexture(Terrain terrain)
         {
+            Physics.SyncTransforms();
             cachedMinimapTerrain = terrain;
             if (minimapTerrainTex == null)
             {
@@ -1233,16 +2038,34 @@ namespace SixArena.UI
             }
 
             Color32[] pixels = new Color32[MinimapResolution * MinimapResolution];
+            byte[] structureMask = new byte[MinimapResolution * MinimapResolution];
             TerrainData data = terrain != null ? terrain.terrainData : null;
             float maxHeight = data != null && data.size.y > 0.01f ? data.size.y : 30f;
             Vector3 lightDir = new Vector3(0.45f, 0.78f, 0.42f).normalized;
+            GetWorldBounds(out float minX, out float minZ, out float sizeX, out float sizeZ);
+
+            int playerLayer = LayerMask.NameToLayer(GameConstants.LayerPlayer);
+            int localLayer = LayerMask.NameToLayer(GameConstants.LayerLocalPlayerModel);
+            int remoteLayer = LayerMask.NameToLayer(GameConstants.LayerRemotePlayerModel);
+            int hitboxLayer = LayerMask.NameToLayer(GameConstants.LayerHitbox);
+            int projectileLayer = LayerMask.NameToLayer(GameConstants.LayerProjectile);
+            int previewLayer = LayerMask.NameToLayer(GameConstants.LayerWeaponPreview);
+            int queryMask = ~0;
+            if (playerLayer >= 0) queryMask &= ~(1 << playerLayer);
+            if (localLayer >= 0) queryMask &= ~(1 << localLayer);
+            if (remoteLayer >= 0) queryMask &= ~(1 << remoteLayer);
+            if (hitboxLayer >= 0) queryMask &= ~(1 << hitboxLayer);
+            if (projectileLayer >= 0) queryMask &= ~(1 << projectileLayer);
+            if (previewLayer >= 0) queryMask &= ~(1 << previewLayer);
 
             for (int ty = 0; ty < MinimapResolution; ty++)
             {
                 float v = ty / (MinimapResolution - 1f);
+                float wz = minZ + v * sizeZ;
                 for (int tx = 0; tx < MinimapResolution; tx++)
                 {
                     float u = tx / (MinimapResolution - 1f);
+                    float wx = minX + u * sizeX;
                     float hNorm;
                     float light;
 
@@ -1273,13 +2096,138 @@ namespace SixArena.UI
                     if (tx % 32 == 0 || ty % 32 == 0)
                         c = Color.Lerp(c, new Color(0.85f, 0.92f, 1f), 0.10f);
 
+                    int idx = ty * MinimapResolution + tx;
+                    if (TrySampleMinimapStructureColor(wx, wz, queryMask, out Color structColor, out byte structKind))
+                    {
+                        c = structColor;
+                        structureMask[idx] = structKind;
+                    }
+
                     c.a = 1f;
-                    pixels[ty * MinimapResolution + tx] = c;
+                    pixels[idx] = c;
+                }
+            }
+
+            // Crisp 1px architectural outline around Houses, Sniper Towers, and Shipping Containers
+            Color32 outlineCol = new Color32(14, 18, 24, 255);
+            for (int ty = 1; ty < MinimapResolution - 1; ty++)
+            {
+                for (int tx = 1; tx < MinimapResolution - 1; tx++)
+                {
+                    int idx = ty * MinimapResolution + tx;
+                    if (structureMask[idx] != 0)
+                        continue;
+
+                    if (structureMask[idx - 1] == 1 || structureMask[idx + 1] == 1 ||
+                        structureMask[idx - MinimapResolution] == 1 || structureMask[idx + MinimapResolution] == 1)
+                    {
+                        pixels[idx] = outlineCol;
+                    }
                 }
             }
 
             minimapTerrainTex.SetPixels32(pixels);
             minimapTerrainTex.Apply(false);
+        }
+
+        private bool TrySampleMinimapStructureColor(float wx, float wz, int queryMask, out Color color, out byte kind)
+        {
+            color = default;
+            kind = 0;
+
+            int hitCount = Physics.RaycastNonAlloc(
+                new Vector3(wx, 120f, wz),
+                Vector3.down,
+                minimapRayHits,
+                160f,
+                queryMask,
+                QueryTriggerInteraction.Ignore);
+
+            if (hitCount <= 0)
+                return false;
+
+            float bestDist = float.MaxValue;
+            Collider bestCol = null;
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider col = minimapRayHits[i].collider;
+                if (col == null || col is TerrainCollider || col.isTrigger)
+                    continue;
+                if (minimapRayHits[i].distance < bestDist)
+                {
+                    string colName = col.name;
+                    if (colName.IndexOf("Ocean", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        colName.IndexOf("Water", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        colName.IndexOf("Zone", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        colName.IndexOf("Hitbox", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                        continue;
+
+                    bestDist = minimapRayHits[i].distance;
+                    bestCol = col;
+                }
+            }
+
+            if (bestCol == null)
+                return false;
+
+            if (bestCol.GetComponentInParent<CharacterHealth>() != null ||
+                bestCol.GetComponentInParent<WorldLootPickup>() != null ||
+                bestCol.GetComponentInParent<GrenadeProjectile>() != null)
+                return false;
+
+            Transform cur = bestCol.transform;
+            for (int depth = 0; depth < 5 && cur != null; depth++, cur = cur.parent)
+            {
+                string n = cur.name;
+                if (n.IndexOf("Ocean", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    n.IndexOf("Water", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    return false;
+                if (n.StartsWith("House_", System.StringComparison.Ordinal))
+                {
+                    kind = 1;
+                    bool isOutpost = n.IndexOf("Outpost", System.StringComparison.OrdinalIgnoreCase) >= 0;
+                    color = isOutpost
+                        ? new Color(0.76f, 0.46f, 0.34f)
+                        : new Color(0.68f, 0.64f, 0.58f);
+                    return true;
+                }
+                if (n.StartsWith("SniperTower_", System.StringComparison.Ordinal))
+                {
+                    kind = 1;
+                    color = new Color(0.95f, 0.72f, 0.24f);
+                    return true;
+                }
+                if (n.StartsWith("ShippingContainer_", System.StringComparison.Ordinal))
+                {
+                    kind = 1;
+                    color = n.IndexOf("Olive", System.StringComparison.OrdinalIgnoreCase) >= 0
+                        ? new Color(0.36f, 0.54f, 0.28f)
+                        : new Color(0.28f, 0.54f, 0.72f);
+                    return true;
+                }
+                if (n.StartsWith("LargeRock", System.StringComparison.Ordinal))
+                {
+                    kind = 2;
+                    color = new Color(0.46f, 0.47f, 0.49f);
+                    return true;
+                }
+                if (n.StartsWith("Fence", System.StringComparison.Ordinal))
+                {
+                    kind = 2;
+                    color = new Color(0.56f, 0.43f, 0.28f);
+                    return true;
+                }
+                if (n.StartsWith("CoastalTree", System.StringComparison.Ordinal) || n.StartsWith("Tree", System.StringComparison.Ordinal))
+                {
+                    kind = 2;
+                    color = new Color(0.14f, 0.30f, 0.14f);
+                    return true;
+                }
+            }
+
+            kind = 2;
+            color = new Color(0.58f, 0.56f, 0.52f);
+            return true;
         }
 
         private void UpdateZoneOverlayTexture(float minX, float minZ, float sizeX, float sizeZ)
@@ -1323,13 +2271,13 @@ namespace SixArena.UI
                     float distNxt = Mathf.Sqrt(dxNxt * dxNxt + dzNxt * dzNxt);
 
                     Color32 px = new Color32(0, 0, 0, 0);
-                    if (distCur > curR)
+                    if (curR <= 0.05f || distCur > curR)
                         px = new Color32(18, 92, 232, 92);
 
-                    if (Mathf.Abs(distCur - curR) <= blueRingHalfWidth)
+                    if (curR > 0.05f && Mathf.Abs(distCur - curR) <= blueRingHalfWidth)
                         px = new Color32(55, 175, 255, 250);
 
-                    if (Mathf.Abs(distNxt - nxtR) <= safeRingHalfWidth)
+                    if (nxtR > 0.05f && Mathf.Abs(distNxt - nxtR) <= safeRingHalfWidth)
                         px = new Color32(255, 255, 255, 242);
 
                     zoneOverlayPixels[ty * MinimapResolution + tx] = px;

@@ -53,10 +53,10 @@ namespace SixArena.Combat
         [SerializeField] private AudioClip emptyClip;
         [SerializeField] private GrenadeProjectile grenadePrefab;
         [SerializeField] private LayerMask hitMask = ~0;
-
         private readonly Dictionary<WeaponSlot, EquippedWeaponInstance> slots = new Dictionary<WeaponSlot, EquippedWeaponInstance>();
         private readonly RaycastHit[] rayHits = new RaycastHit[16];
         private readonly Collider[] meleeBuffer = new Collider[16];
+        private readonly List<Vector3> grenadePreviewPoints = new List<Vector3>(26);
 
         private WeaponSlot activeSlot = WeaponSlot.Primary;
         private WeaponSlot lastArmedSlot = WeaponSlot.Primary;
@@ -82,6 +82,17 @@ namespace SixArena.Combat
         private float tpsRecoilKick;
         private float tpsAimPoseBlend;
         private float tpsReloadPoseBlend;
+        private float tpsFireAimHoldTimer;
+        private float tpsMeleeSwingTimer;
+        private bool isHoldingGrenadeAim;
+        private LineRenderer grenadePreviewLine;
+        private Material grenadePreviewMat;
+        private Animator ownerAnimator;
+        private bool cachedTpsCanAim;
+        private bool cachedTpsReloading;
+        private bool cachedTpsSwitching;
+        private Vector3 externalRemoteAimDir;
+        private bool hasExternalRemoteAimDir;
         private bool isDead;
 
         public WeaponData WeaponData => weaponData;
@@ -90,8 +101,13 @@ namespace SixArena.Combat
         public WeaponStatsSO ActiveStats => ActiveWeapon?.stats;
         public EquippedWeaponInstance PrimarySlotWeapon => slots.TryGetValue(WeaponSlot.Primary, out EquippedWeaponInstance inst) ? inst : null;
         public EquippedWeaponInstance SecondarySlotWeapon => slots.TryGetValue(WeaponSlot.Secondary, out EquippedWeaponInstance inst) ? inst : null;
+        public EquippedWeaponInstance MeleeSlotWeapon => slots.TryGetValue(WeaponSlot.Melee, out EquippedWeaponInstance inst) ? inst : null;
+        public EquippedWeaponInstance ThrowableSlotWeapon => slots.TryGetValue(WeaponSlot.Throwable, out EquippedWeaponInstance inst) ? inst : null;
+        public int GrenadeCount => ThrowableSlotWeapon != null ? ThrowableSlotWeapon.magazineAmmo : 0;
+        public int MaxGrenadeCount => ThrowableSlotWeapon != null ? ResolveGrenadeCapacity(ThrowableSlotWeapon) : 2;
+        public bool HasUnlimitedAmmo => true;
         public int MagazineAmmo => ActiveWeapon != null ? ActiveWeapon.magazineAmmo : legacyMagazineAmmo;
-        public int ReserveAmmo => ActiveWeapon != null ? ActiveWeapon.reserveAmmo : legacyReserveAmmo;
+        public int ReserveAmmo => HasUnlimitedAmmo ? 999 : (ActiveWeapon != null ? ActiveWeapon.reserveAmmo : legacyReserveAmmo);
         public bool IsReloading => isReloading;
         public bool IsAiming => isAiming;
         public bool IsUnarmed => activeSlot == WeaponSlot.Unarmed;
@@ -100,9 +116,18 @@ namespace SixArena.Combat
         public bool HasWeaponEquipped => activeSlot != WeaponSlot.Unarmed && ((ActiveWeapon != null && ActiveWeapon.IsValid) || weaponData != null);
         public bool IsScopedWeapon => ActiveStats != null && ActiveStats.usesMagnifiedScope;
         public float ScopeBlend => scopeBlend;
-        public Transform LeftHandIkTarget => (HasWeaponEquipped && !isReloading && !IsSwitchingWeapon) ? activeVisualRig?.LeftHandGripTarget : null;
-        public Transform RightHandIkTarget => (HasWeaponEquipped && !IsSwitchingWeapon) ? activeVisualRig?.RightHandGripTarget : null;
+        public WeaponVisualRig ActiveVisualRig => activeVisualRig;
+        public bool IsHoldingGrenadeAim => isHoldingGrenadeAim;
+        private bool UseFpsViewmodel => cameraController != null && (cameraController.ShouldUseFirstPersonViewmodel || cameraController.IsFirstPerson);
+        public Transform LeftHandIkTarget => (!UseFpsViewmodel && HasWeaponEquipped && !isReloading && !IsSwitchingWeapon) ? activeVisualRig?.LeftHandGripTarget : null;
+        public Transform RightHandIkTarget => (!UseFpsViewmodel && HasWeaponEquipped && !IsSwitchingWeapon) ? activeVisualRig?.RightHandGripTarget : null;
         public float SwitchProgress => totalEquipDuration > 0.01f ? Mathf.Clamp01(1f - equipLockRemaining / totalEquipDuration) : 1f;
+
+        public void SetFpsWeaponAnchor(Transform anchor)
+        {
+            fpsWeaponAnchor = anchor;
+            RefreshActiveVisual();
+        }
 
         public float ReloadProgress
         {
@@ -121,6 +146,8 @@ namespace SixArena.Combat
         public event Action<WeaponId> WeaponDropped;
         public Action<Vector3, Vector3, WeaponId> ExternalNetworkFireHandler;
         public Action<Vector3, Vector3[], WeaponId, Vector3> ExternalNetworkFireBatchHandler;
+        public Action<Vector3, Vector3, WeaponId> ExternalNetworkMeleeHandler;
+        public Action<Vector3, Vector3, WeaponId> ExternalNetworkGrenadeHandler;
         public Action<WeaponSlot> ExternalNetworkSlotSwitchHandler;
         public Action ExternalNetworkReloadHandler;
 
@@ -130,6 +157,7 @@ namespace SixArena.Combat
                 cameraController = GetComponent<ThirdPersonCameraController>();
             if (motor == null)
                 motor = GetComponent<CharacterMotor>();
+            ownerAnimator = GetComponent<Animator>();
 
             CaptureTpsMountBasePose();
             InitializeLoadout();
@@ -138,16 +166,32 @@ namespace SixArena.Combat
         private void OnEnable()
         {
             if (cameraController != null)
+            {
                 cameraController.PerspectiveChanged += OnPerspectiveChanged;
+                cameraController.ViewmodelModeChanged += OnViewmodelModeChanged;
+            }
         }
 
         private void OnDisable()
         {
             if (cameraController != null)
+            {
                 cameraController.PerspectiveChanged -= OnPerspectiveChanged;
+                cameraController.ViewmodelModeChanged -= OnViewmodelModeChanged;
+            }
+            SetGrenadePreviewVisible(false);
+        }
+
+        private void OnDestroy()
+        {
+            if (grenadePreviewLine != null)
+                Destroy(grenadePreviewLine.gameObject);
+            if (grenadePreviewMat != null)
+                Destroy(grenadePreviewMat);
         }
 
         private void OnPerspectiveChanged(CameraPerspectiveMode _) => RefreshActiveVisual();
+        private void OnViewmodelModeChanged(bool _) => RefreshActiveVisual();
 
         public void SetExternalNetworkAuthority(bool handledByNetworkServer)
         {
@@ -161,6 +205,8 @@ namespace SixArena.Combat
             {
                 isReloading = false;
                 isAiming = false;
+                isHoldingGrenadeAim = false;
+                SetGrenadePreviewVisible(false);
                 burstShotsRemaining = 0;
                 equipLockRemaining = 0f;
                 scopeBlend = 0f;
@@ -187,8 +233,10 @@ namespace SixArena.Combat
             slots.Clear();
             if (primaryStats != null) slots[WeaponSlot.Primary] = new EquippedWeaponInstance(primaryStats);
             if (secondaryStats != null) slots[WeaponSlot.Secondary] = new EquippedWeaponInstance(secondaryStats);
-            if (defaultMeleeWeapon != null) slots[WeaponSlot.Melee] = new EquippedWeaponInstance(defaultMeleeWeapon);
-            if (defaultThrowableWeapon != null) slots[WeaponSlot.Throwable] = new EquippedWeaponInstance(defaultThrowableWeapon);
+            WeaponStatsSO meleeStats = defaultMeleeWeapon != null ? defaultMeleeWeapon : (WeaponManager.Instance != null ? WeaponManager.Instance.GetWeapon(WeaponId.CombatKnife) : null);
+            WeaponStatsSO throwStats = defaultThrowableWeapon != null ? defaultThrowableWeapon : (WeaponManager.Instance != null ? WeaponManager.Instance.GetWeapon(WeaponId.FragGrenade) : null);
+            if (meleeStats != null) slots[WeaponSlot.Melee] = new EquippedWeaponInstance(meleeStats);
+            if (throwStats != null) slots[WeaponSlot.Throwable] = new EquippedWeaponInstance(throwStats);
 
             if (slots.ContainsKey(WeaponSlot.Primary))
                 activeSlot = WeaponSlot.Primary;
@@ -255,8 +303,16 @@ namespace SixArena.Combat
             foreach (EquippedWeaponInstance inst in slots.Values)
             {
                 if (inst?.stats == null) continue;
-                inst.magazineAmmo = inst.EffectiveMagazineCapacity;
-                inst.reserveAmmo = inst.stats.startingReserveAmmo;
+                if (inst.stats.category == WeaponCategory.Grenade)
+                {
+                    inst.magazineAmmo = ResolveGrenadeCapacity(inst);
+                    inst.reserveAmmo = 0;
+                }
+                else
+                {
+                    inst.magazineAmmo = inst.EffectiveMagazineCapacity;
+                    inst.reserveAmmo = inst.stats.startingReserveAmmo;
+                }
             }
 
             if (weaponData != null)
@@ -274,6 +330,15 @@ namespace SixArena.Combat
             reloadTimeRemaining = 0f;
             burstShotsRemaining = 0;
             isReloading = false;
+        }
+
+        private static int ResolveGrenadeCapacity(EquippedWeaponInstance nadeInst)
+        {
+            if ((SixArena.Multiplayer.MatchManager.Instance != null && SixArena.Multiplayer.MatchManager.Instance.IsTeamDeathmatch) ||
+                (SixArena.Multiplayer.LobbyManager.Instance != null && SixArena.Multiplayer.LobbyManager.Instance.SelectedMatchMode == MatchMode.TeamDeathmatch))
+                return 1;
+            int cap = nadeInst?.stats != null ? nadeInst.stats.magazineCapacity : 2;
+            return Mathf.Clamp(cap, 1, 2);
         }
 
         public bool EquipWeapon(WeaponStatsSO stats, int? magazineOverride = null, int? reserveOverride = null, bool switchToSlot = true)
@@ -351,11 +416,17 @@ namespace SixArena.Combat
 
         public bool SelectSlot(WeaponSlot slot)
         {
+            return SelectSlot(slot, notifyNetwork: true);
+        }
+
+        public bool SelectSlot(WeaponSlot slot, bool notifyNetwork)
+        {
             if (slot == WeaponSlot.Unarmed)
             {
-                if (activeSlot != WeaponSlot.Unarmed)
-                    lastArmedSlot = activeSlot;
+                if (activeSlot == WeaponSlot.Unarmed)
+                    return true;
 
+                lastArmedSlot = activeSlot;
                 activeSlot = WeaponSlot.Unarmed;
                 isReloading = false;
                 isAiming = false;
@@ -367,7 +438,8 @@ namespace SixArena.Combat
 
                 RefreshActiveVisual();
                 UpdateCameraFov(null);
-                ExternalNetworkSlotSwitchHandler?.Invoke(slot);
+                if (notifyNetwork)
+                    ExternalNetworkSlotSwitchHandler?.Invoke(slot);
                 ActiveWeaponChanged?.Invoke(activeSlot, null);
                 return true;
             }
@@ -375,9 +447,17 @@ namespace SixArena.Combat
             if (!slots.TryGetValue(slot, out EquippedWeaponInstance target) || target == null || !target.IsValid)
                 return false;
 
-            if (activeSlot == slot && equipLockRemaining <= 0f)
+            if (slot == WeaponSlot.Throwable && target.magazineAmmo <= 0)
+            {
+                PlayEffect(emptyClip);
+                return false;
+            }
+
+            if (activeSlot == slot && (!notifyNetwork || equipLockRemaining <= 0f))
                 return true;
 
+            isHoldingGrenadeAim = false;
+            SetGrenadePreviewVisible(false);
             activeSlot = slot;
             lastArmedSlot = slot;
             isReloading = false;
@@ -390,7 +470,8 @@ namespace SixArena.Combat
                 PlayEffect(target.stats.equipClip);
 
             RefreshActiveVisual();
-            ExternalNetworkSlotSwitchHandler?.Invoke(slot);
+            if (notifyNetwork)
+                ExternalNetworkSlotSwitchHandler?.Invoke(slot);
             ActiveWeaponChanged?.Invoke(activeSlot, target);
             return true;
         }
@@ -410,15 +491,28 @@ namespace SixArena.Combat
                 equipLockRemaining = Mathf.Max(0f, equipLockRemaining - Time.deltaTime);
             if (inspectTimeRemaining > 0f)
                 inspectTimeRemaining = Mathf.Max(0f, inspectTimeRemaining - Time.deltaTime);
+            if (tpsFireAimHoldTimer > 0f)
+                tpsFireAimHoldTimer = Mathf.Max(0f, tpsFireAimHoldTimer - Time.deltaTime);
+            if (tpsMeleeSwingTimer > 0f)
+                tpsMeleeSwingTimer = Mathf.Max(0f, tpsMeleeSwingTimer - Time.deltaTime);
 
             EquippedWeaponInstance active = ActiveWeapon;
             if (activeSlot == WeaponSlot.Unarmed || (active == null && weaponData == null))
             {
                 isAiming = false;
+                isHoldingGrenadeAim = false;
+                SetGrenadePreviewVisible(false);
+                tpsFireAimHoldTimer = 0f;
                 scopeBlend = Mathf.MoveTowards(scopeBlend, 0f, Time.deltaTime * 8f);
                 UpdateCameraFov(null);
-                UpdateTpsMountPose(false, false, IsSwitchingWeapon);
+                SetTpsMountTargetState(false, false, IsSwitchingWeapon);
                 return;
+            }
+
+            if (active == null || active.stats == null || active.stats.category != WeaponCategory.Grenade)
+            {
+                isHoldingGrenadeAim = false;
+                SetGrenadePreviewVisible(false);
             }
 
             if (command.FireModePressed && active != null)
@@ -427,11 +521,12 @@ namespace SixArena.Combat
             if (command.InspectPressed && !isReloading && !command.AimHeld)
                 inspectTimeRemaining = 1.6f;
 
-            isAiming = !isReloading && !IsSwitchingWeapon && command.AimHeld && (active == null || (active.stats.category != WeaponCategory.Melee && active.stats.category != WeaponCategory.Grenade));
+            isAiming = !isReloading && !IsSwitchingWeapon && command.AimHeld && (active == null || active.stats.category != WeaponCategory.Melee);
             float targetScope = (isAiming && active != null && active.stats != null && active.stats.usesMagnifiedScope) ? 1f : 0f;
             scopeBlend = Mathf.MoveTowards(scopeBlend, targetScope, Time.deltaTime * (targetScope > scopeBlend ? 5.5f : 8f));
             UpdateCameraFov(active);
-            UpdateTpsMountPose(isAiming, isReloading, IsSwitchingWeapon);
+            bool alignGunToAim = !isReloading && !IsSwitchingWeapon && (isAiming || tpsFireAimHoldTimer > 0f || command.FirePressed || command.FireHeld);
+            SetTpsMountTargetState(alignGunToAim, isReloading, IsSwitchingWeapon);
 
             if (isReloading)
             {
@@ -450,17 +545,26 @@ namespace SixArena.Combat
             if (equipLockRemaining > 0f)
                 return;
 
-            if (command.MeleePressed && active != null && active.stats.category != WeaponCategory.Melee)
+            if (command.MeleePressed && (active == null || active.stats.category != WeaponCategory.Melee))
             {
-                if (slots.TryGetValue(WeaponSlot.Melee, out EquippedWeaponInstance meleeInst) && meleeInst.IsValid)
+                if (Time.time >= nextFireTime && slots.TryGetValue(WeaponSlot.Melee, out EquippedWeaponInstance meleeInst) && meleeInst.IsValid)
+                {
+                    nextFireTime = Time.time + Mathf.Max(0.45f, meleeInst.stats.SecondsBetweenShots);
                     ExecuteMeleeAttack(meleeInst.stats);
+                }
                 return;
             }
 
-            if (command.GrenadePressed && active != null && active.stats.category != WeaponCategory.Grenade)
+            if (command.GrenadePressed && (active == null || active.stats.category != WeaponCategory.Grenade))
             {
                 if (slots.TryGetValue(WeaponSlot.Throwable, out EquippedWeaponInstance nadeInst) && nadeInst.IsValid && nadeInst.magazineAmmo > 0)
-                    ExecuteGrenadeThrow(nadeInst);
+                {
+                    SelectSlot(WeaponSlot.Throwable);
+                }
+                else
+                {
+                    PlayEffect(emptyClip);
+                }
                 return;
             }
 
@@ -469,7 +573,7 @@ namespace SixArena.Combat
                 if (active.stats.category != WeaponCategory.Melee
                     && active.stats.category != WeaponCategory.Grenade
                     && active.magazineAmmo <= 0
-                    && active.reserveAmmo > 0)
+                    && (HasUnlimitedAmmo || active.reserveAmmo > 0))
                 {
                     burstShotsRemaining = 0;
                     BeginReload(active);
@@ -480,7 +584,7 @@ namespace SixArena.Combat
             }
             else if (weaponData != null)
             {
-                if (legacyMagazineAmmo <= 0 && legacyReserveAmmo > 0)
+                if (legacyMagazineAmmo <= 0 && (HasUnlimitedAmmo || legacyReserveAmmo > 0))
                 {
                     BeginReload(null);
                     return;
@@ -488,6 +592,24 @@ namespace SixArena.Combat
 
                 SimulateLegacyWeapon(command);
             }
+        }
+
+        public float GetMovementSpeedMultiplier()
+        {
+            if (activeSlot == WeaponSlot.Unarmed || ActiveStats == null)
+                return 1.18f;
+
+            return ActiveStats.category switch
+            {
+                WeaponCategory.Melee => 1.12f,
+                WeaponCategory.Grenade => 1.08f,
+                WeaponCategory.Pistol => 1.04f,
+                WeaponCategory.SMG => 1.00f,
+                WeaponCategory.Shotgun => 0.98f,
+                WeaponCategory.AssaultRifle => 0.92f,
+                WeaponCategory.SniperRifle => 0.86f,
+                _ => 1.00f
+            };
         }
 
         public int GetAnimationWeaponType()
@@ -519,10 +641,39 @@ namespace SixArena.Combat
 
             if (stats.category == WeaponCategory.Grenade)
             {
-                if (command.FirePressed && Time.time >= nextFireTime && active.magazineAmmo > 0)
+                if (active.magazineAmmo <= 0)
                 {
-                    nextFireTime = Time.time + stats.SecondsBetweenShots;
+                    isHoldingGrenadeAim = false;
+                    SetGrenadePreviewVisible(false);
+                    SwitchAwayFromEmptyGrenade();
+                    return;
+                }
+
+                // Hold grenade in hands while LMB is held; throw the instant LMB is released!
+                bool holdingLmb = command.FirePressed || command.FireHeld;
+                if (holdingLmb)
+                {
+                    isHoldingGrenadeAim = true;
+                    UpdateGrenadePreviewLine(stats);
+                    return;
+                }
+
+                bool lmbReleased = isHoldingGrenadeAim && !holdingLmb;
+                bool quickThrow = command.GrenadePressed;
+
+                if ((lmbReleased || quickThrow) && Time.time >= nextFireTime)
+                {
+                    isHoldingGrenadeAim = false;
+                    SetGrenadePreviewVisible(false);
+                    nextFireTime = Time.time + 0.65f;
                     ExecuteGrenadeThrow(active);
+                    if (active.magazineAmmo <= 0)
+                        SwitchAwayFromEmptyGrenade();
+                }
+                else
+                {
+                    isHoldingGrenadeAim = false;
+                    SetGrenadePreviewVisible(false);
                 }
                 return;
             }
@@ -544,7 +695,7 @@ namespace SixArena.Combat
             if (active.magazineAmmo <= 0)
             {
                 burstShotsRemaining = 0;
-                if (active.reserveAmmo > 0)
+                if (HasUnlimitedAmmo || active.reserveAmmo > 0)
                 {
                     BeginReload(active);
                     return;
@@ -563,7 +714,7 @@ namespace SixArena.Combat
             inspectTimeRemaining = 0f;
             FireModularWeapon(active);
 
-            if (active.magazineAmmo <= 0 && active.reserveAmmo > 0)
+            if (active.magazineAmmo <= 0 && (HasUnlimitedAmmo || active.reserveAmmo > 0))
             {
                 burstShotsRemaining = 0;
                 BeginReload(active);
@@ -577,7 +728,7 @@ namespace SixArena.Combat
 
             if (legacyMagazineAmmo <= 0)
             {
-                if (legacyReserveAmmo > 0)
+                if (HasUnlimitedAmmo || legacyReserveAmmo > 0)
                 {
                     BeginReload(null);
                     return;
@@ -592,7 +743,7 @@ namespace SixArena.Combat
             legacyMagazineAmmo--;
             FireLegacy();
 
-            if (legacyMagazineAmmo <= 0 && legacyReserveAmmo > 0)
+            if (legacyMagazineAmmo <= 0 && (HasUnlimitedAmmo || legacyReserveAmmo > 0))
                 BeginReload(null);
         }
 
@@ -602,7 +753,10 @@ namespace SixArena.Combat
                 return;
 
             if (active != null && active.stats != null)
-                cameraController.SetAimFovOverride(isAiming ? active.EffectiveAdsFov : -1f);
+            {
+                float targetFov = active.stats.category == WeaponCategory.Grenade ? 50f : active.EffectiveAdsFov;
+                cameraController.SetAimFovOverride(isAiming ? targetFov : -1f);
+            }
             else if (weaponData != null)
                 cameraController.SetAimFovOverride(isAiming ? weaponData.AimFov : -1f);
             else
@@ -618,7 +772,7 @@ namespace SixArena.Combat
             {
                 if (active.stats.category == WeaponCategory.Melee || active.stats.category == WeaponCategory.Grenade)
                     return;
-                if (active.magazineAmmo >= active.EffectiveMagazineCapacity || active.reserveAmmo <= 0)
+                if (active.magazineAmmo >= active.EffectiveMagazineCapacity || (!HasUnlimitedAmmo && active.reserveAmmo <= 0))
                     return;
 
                 isReloading = true;
@@ -629,7 +783,7 @@ namespace SixArena.Combat
                 return;
             }
 
-            if (weaponData == null || legacyMagazineAmmo >= weaponData.MagazineSize || legacyReserveAmmo <= 0)
+            if (weaponData == null || legacyMagazineAmmo >= weaponData.MagazineSize || (!HasUnlimitedAmmo && legacyReserveAmmo <= 0))
                 return;
 
             isReloading = true;
@@ -643,16 +797,32 @@ namespace SixArena.Combat
             if (active != null && active.stats != null)
             {
                 int missing = active.EffectiveMagazineCapacity - active.magazineAmmo;
-                int transferred = Mathf.Min(missing, active.reserveAmmo);
-                active.magazineAmmo += transferred;
-                active.reserveAmmo -= transferred;
+                if (HasUnlimitedAmmo)
+                {
+                    active.magazineAmmo += missing;
+                    active.reserveAmmo = Mathf.Max(active.reserveAmmo, 999);
+                }
+                else
+                {
+                    int transferred = Mathf.Min(missing, active.reserveAmmo);
+                    active.magazineAmmo += transferred;
+                    active.reserveAmmo -= transferred;
+                }
             }
             else if (weaponData != null)
             {
                 int missing = weaponData.MagazineSize - legacyMagazineAmmo;
-                int transferred = Mathf.Min(missing, legacyReserveAmmo);
-                legacyMagazineAmmo += transferred;
-                legacyReserveAmmo -= transferred;
+                if (HasUnlimitedAmmo)
+                {
+                    legacyMagazineAmmo += missing;
+                    legacyReserveAmmo = Mathf.Max(legacyReserveAmmo, 999);
+                }
+                else
+                {
+                    int transferred = Mathf.Min(missing, legacyReserveAmmo);
+                    legacyMagazineAmmo += transferred;
+                    legacyReserveAmmo -= transferred;
+                }
             }
 
             isReloading = false;
@@ -687,6 +857,7 @@ namespace SixArena.Combat
 
             activeVisualRig?.TriggerBoltKick();
             tpsRecoilKick = 1f;
+            tpsFireAimHoldTimer = 0.42f;
 
             if (cam == null)
                 return;
@@ -695,14 +866,18 @@ namespace SixArena.Combat
             if (motor != null && motor.HorizontalSpeed > 0.25f)
                 baseSpread += stats.movementSpreadPenalty * motor.NormalizedSpeed;
             baseSpread *= active.EffectiveSpreadScale;
+            if (stats.category == WeaponCategory.SniperRifle ||
+                (stats.category == WeaponCategory.AssaultRifle && stats.effectiveRangeMeters >= 60f))
+                baseSpread *= 0.95f;
 
             Vector3 rayOrigin = cam.transform.position;
+            Vector3 assistedAimDirection = cam.transform.forward;
             int pellets = Mathf.Max(1, stats.pelletsPerShot);
             Vector3[] pelletDirs = new Vector3[pellets];
 
             for (int p = 0; p < pellets; p++)
             {
-                Vector3 dir = cam.transform.forward;
+                Vector3 dir = assistedAimDirection;
                 if (baseSpread > 0f)
                 {
                     dir = Quaternion.Euler(
@@ -730,7 +905,7 @@ namespace SixArena.Combat
 
             if (cameraController != null)
             {
-                float recoilMult = active.EffectiveRecoilScale * (isAiming ? 0.78f : 1f);
+                float recoilMult = active.EffectiveRecoilScale * 0.82f * (isAiming ? 0.78f : 1f);
                 cameraController.AddRecoil(
                     stats.verticalRecoilPerShot * recoilMult,
                     UnityEngine.Random.Range(-stats.horizontalRecoilJitter, stats.horizontalRecoilJitter) * recoilMult);
@@ -739,7 +914,7 @@ namespace SixArena.Combat
 
         private Vector3 ResolveVisualMuzzlePosition(Camera cam)
         {
-            bool isFps = cameraController != null && cameraController.IsFirstPerson;
+            bool isFps = UseFpsViewmodel;
             if (!isFps)
             {
                 if (activeVisualRig != null && activeVisualRig.MuzzlePoint != null)
@@ -816,14 +991,8 @@ namespace SixArena.Combat
                 return;
             }
 
-            HitZone zone = HitZone.Body;
-            HitboxZone hitbox = bestHit.collider.GetComponent<HitboxZone>();
-            if (hitbox != null)
-                zone = hitbox.Zone;
-            else if (bestHit.collider.CompareTag(GameConstants.TagHitboxHead))
-                zone = HitZone.Head;
-            else if (bestHit.collider.CompareTag(GameConstants.TagHitboxLimb))
-                zone = HitZone.Limb;
+            HitZone zone = HitboxZone.ResolveZone(bestHit.collider);
+            HitboxZone hitbox = HitboxZone.Find(bestHit.collider);
 
             float dmg = stats.EvaluateDamage(bestHit.distance, zone);
             bool hitTarget = false;
@@ -875,86 +1044,268 @@ namespace SixArena.Combat
             });
         }
 
+        private void SwitchAwayFromEmptyGrenade()
+        {
+            if (slots.ContainsKey(WeaponSlot.Primary)) SelectSlot(WeaponSlot.Primary);
+            else if (slots.ContainsKey(WeaponSlot.Secondary)) SelectSlot(WeaponSlot.Secondary);
+            else if (slots.ContainsKey(WeaponSlot.Melee)) SelectSlot(WeaponSlot.Melee);
+            else SelectSlot(WeaponSlot.Unarmed);
+        }
+
+        private void ComputeGrenadeLaunchParams(WeaponStatsSO stats, out Vector3 spawnPos, out Vector3 launchVelocity)
+        {
+            Camera cam = cameraController != null ? cameraController.PlayerCamera : Camera.main;
+            Vector3 aimOrigin = cam != null ? cam.transform.position : (transform.position + Vector3.up * 1.55f);
+            Vector3 aimDir = cam != null ? cam.transform.forward.normalized : transform.forward;
+            Vector3 flatFwd = new Vector3(aimDir.x, 0f, aimDir.z);
+            flatFwd = flatFwd.sqrMagnitude > 0.001f ? flatFwd.normalized : transform.forward;
+            Vector3 flatRight = new Vector3(flatFwd.z, 0f, -flatFwd.x);
+
+            Vector3 shoulderCenter = transform.position + Vector3.up * 1.55f;
+            Vector3 desiredSpawnOffset = flatFwd * 0.72f + flatRight * 0.14f;
+            if (Physics.Raycast(shoulderCenter, desiredSpawnOffset.normalized, out RaycastHit wallHit, desiredSpawnOffset.magnitude, hitMask, QueryTriggerInteraction.Ignore) &&
+                wallHit.transform != transform && !wallHit.transform.IsChildOf(transform))
+            {
+                spawnPos = wallHit.point - desiredSpawnOffset.normalized * 0.16f;
+            }
+            else
+            {
+                spawnPos = shoulderCenter + desiredSpawnOffset;
+            }
+
+            // Default point 45m straight down the crosshair ray
+            Vector3 targetPoint = aimOrigin + aimDir * 45f;
+            int hitCount = Physics.RaycastNonAlloc(aimOrigin, aimDir, rayHits, 85f, hitMask, QueryTriggerInteraction.Ignore);
+            float closestFrontDist = float.MaxValue;
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit h = rayHits[i];
+                if (h.transform == transform || h.transform.IsChildOf(transform))
+                    continue;
+                // CRITICAL: only consider hits strictly IN FRONT of spawnPos so TPS over-shoulder camera geometry never pulls aim sideways/backwards
+                float forwardProj = Vector3.Dot(h.point - spawnPos, aimDir);
+                if (forwardProj < 1.2f)
+                    continue;
+                if (h.distance < closestFrontDist)
+                {
+                    closestFrontDist = h.distance;
+                    targetPoint = h.point;
+                }
+            }
+
+            Vector3 directDir = (targetPoint - spawnPos).normalized;
+            float distToAim = Vector3.Distance(spawnPos, targetPoint);
+            float arcLift = Mathf.Clamp(distToAim * 0.006f, 0.03f, 0.20f) * (1f - Mathf.Abs(directDir.y) * 0.65f);
+            Vector3 launchDir = (directDir + Vector3.up * arcLift).normalized;
+            float throwSpeed = Mathf.Max(16f, stats != null ? stats.throwForce : 18f);
+            launchVelocity = launchDir * throwSpeed;
+        }
+
+        private void UpdateGrenadePreviewLine(WeaponStatsSO stats)
+        {
+            if (grenadePreviewLine == null)
+            {
+                var lineGo = new GameObject("GrenadeTrajectoryPreview");
+                grenadePreviewLine = lineGo.AddComponent<LineRenderer>();
+                grenadePreviewLine.useWorldSpace = true;
+                grenadePreviewLine.numCapVertices = 2;
+                grenadePreviewLine.startWidth = 0.045f;
+                grenadePreviewLine.endWidth = 0.025f;
+                grenadePreviewLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                grenadePreviewLine.receiveShadows = false;
+                Shader s = Shader.Find("Sprites/Default") ?? Shader.Find("Universal Render Pipeline/Unlit");
+                if (s != null)
+                {
+                    grenadePreviewMat = new Material(s) { color = new Color(1f, 0.45f, 0.15f, 0.9f) };
+                    grenadePreviewLine.sharedMaterial = grenadePreviewMat;
+                }
+            }
+
+            ComputeGrenadeLaunchParams(stats, out Vector3 p0, out Vector3 v0);
+            const int maxSteps = 26;
+            const float stepDt = 0.06f;
+            grenadePreviewPoints.Clear();
+            Vector3 prev = p0;
+            grenadePreviewPoints.Add(prev);
+
+            for (int i = 1; i < maxSteps; i++)
+            {
+                float t = i * stepDt;
+                Vector3 next = p0 + v0 * t + 0.5f * Physics.gravity * (t * t);
+                Vector3 seg = next - prev;
+                if (Physics.Raycast(prev, seg.normalized, out RaycastHit hit, seg.magnitude, hitMask, QueryTriggerInteraction.Ignore) &&
+                    hit.transform != transform && !hit.transform.IsChildOf(transform))
+                {
+                    grenadePreviewPoints.Add(hit.point);
+                    break;
+                }
+                grenadePreviewPoints.Add(next);
+                prev = next;
+            }
+
+            grenadePreviewLine.positionCount = grenadePreviewPoints.Count;
+            for (int i = 0; i < grenadePreviewPoints.Count; i++)
+                grenadePreviewLine.SetPosition(i, grenadePreviewPoints[i]);
+            grenadePreviewLine.enabled = true;
+        }
+
+        private void SetGrenadePreviewVisible(bool visible)
+        {
+            if (grenadePreviewLine != null)
+                grenadePreviewLine.enabled = visible;
+        }
+
+        public void PlayMeleeSlashEffects(Vector3 origin, Vector3 direction)
+        {
+            tpsMeleeSwingTimer = 0.36f;
+            AudioClip slashSfx = CombatEffectsService.GetKnifeSlashClip();
+            if (slashSfx != null)
+                PlayEffect(slashSfx, 0.78f);
+            CombatEffectsService.Instance.SpawnKnifeSlash(origin, direction);
+        }
+
         private void ExecuteMeleeAttack(WeaponStatsSO stats)
         {
+            Camera cam = cameraController != null ? cameraController.PlayerCamera : Camera.main;
+            Vector3 eyeOrigin = cam != null ? cam.transform.position : (transform.position + Vector3.up * 1.45f);
+            Vector3 aimDir = cam != null ? cam.transform.forward : transform.forward;
+            Vector3 visualOrigin = transform.position + Vector3.up * 1.32f;
+
+            PlayMeleeSlashEffects(visualOrigin, aimDir);
             if (stats.fireClip != null)
                 PlayEffect(stats.fireClip);
 
-            if (serverAuthorityHandledExternally && (ExternalNetworkFireBatchHandler != null || ExternalNetworkFireHandler != null))
+            if (serverAuthorityHandledExternally && ExternalNetworkMeleeHandler != null)
             {
-                Camera c = cameraController != null ? cameraController.PlayerCamera : Camera.main;
-                if (c != null)
-                {
-                    if (ExternalNetworkFireBatchHandler != null)
-                        ExternalNetworkFireBatchHandler.Invoke(c.transform.position, new[] { c.transform.forward }, stats.weaponId, transform.position + Vector3.up * 1.3f);
-                    else
-                        ExternalNetworkFireHandler.Invoke(c.transform.position, c.transform.forward, stats.weaponId);
-                }
+                ExternalNetworkMeleeHandler.Invoke(eyeOrigin, aimDir, stats.weaponId);
                 return;
             }
 
-            Vector3 origin = transform.position + Vector3.up * 1.25f + transform.forward * 0.4f;
-            int count = Physics.OverlapSphereNonAlloc(origin, stats.meleeRangeMeters, meleeBuffer, hitMask, QueryTriggerInteraction.Ignore);
+            float reach = Mathf.Max(2.6f, stats.meleeRangeMeters);
+            float baseDmg = Mathf.Max(70f, stats.baseDamage);
+            bool hitConfirmedAny = false;
+            var hitHealthSet = new HashSet<CharacterHealth>();
+
+            // 1. Direct crosshair thrust sphere-cast check (accurate FPS & TPS aim)
+            if (Physics.SphereCast(eyeOrigin, 0.26f, aimDir, out RaycastHit directHit, reach + 0.8f, hitMask, QueryTriggerInteraction.Ignore) &&
+                directHit.transform != transform && !directHit.transform.IsChildOf(transform))
+            {
+                HitboxZone hz = HitboxZone.Find(directHit.collider);
+                CharacterHealth ch = hz != null ? hz.OwnerHealth : directHit.collider.GetComponentInParent<CharacterHealth>();
+                if (ch != null && ch.gameObject != gameObject && !ch.IsDead)
+                {
+                    HitZone zone = HitboxZone.ResolveZone(directHit.collider);
+                    float dmg = baseDmg;
+                    if (ch.ApplyDamage(dmg, 1.0f, 0, transform.position, zone))
+                    {
+                        hitHealthSet.Add(ch);
+                        hitConfirmedAny = true;
+                        CombatEffectsService.Instance.SpawnBloodSplatter(directHit.point, directHit.normal, aimDir, zone == HitZone.Head);
+                        CombatEffectsService.Instance.RegisterFloatingDamage(directHit.point + Vector3.up * 0.14f, dmg, zone == HitZone.Head);
+                        PlayEffect(CombatEffectsService.GetFleshHitClip(), 0.80f);
+                        HitConfirmed?.Invoke(zone, dmg, ch.IsDead);
+                    }
+                }
+            }
+
+            // 2. Wide frontal slash sweep around player torso
+            Vector3 flatFwd = new Vector3(aimDir.x, 0f, aimDir.z);
+            flatFwd = flatFwd.sqrMagnitude > 0.001f ? flatFwd.normalized : transform.forward;
+            Vector3 sweepCenter = transform.position + Vector3.up * 1.15f + flatFwd * 1.05f;
+            int count = Physics.OverlapSphereNonAlloc(sweepCenter, Mathf.Max(1.6f, reach * 0.75f), meleeBuffer, hitMask, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < count; i++)
             {
                 Collider col = meleeBuffer[i];
                 if (col == null || col.transform.IsChildOf(transform) || col.transform == transform)
                     continue;
 
-                Vector3 toTarget = (col.bounds.center - transform.position);
+                Vector3 toTarget = col.bounds.center - transform.position;
                 toTarget.y = 0f;
-                if (Vector3.Angle(transform.forward, toTarget) > stats.meleeArcDegrees)
+                if (toTarget.magnitude > 1.15f && Vector3.Angle(flatFwd, toTarget) > Mathf.Max(75f, stats.meleeArcDegrees))
                     continue;
 
                 CharacterHealth ch = col.GetComponentInParent<CharacterHealth>();
-                if (ch != null && ch.ApplyDamage(stats.baseDamage))
+                if (ch != null && ch.gameObject != gameObject && !ch.IsDead && !hitHealthSet.Contains(ch))
                 {
-                    HitConfirmed?.Invoke(HitZone.Body, stats.baseDamage, ch.IsDead);
-                    break;
+                    if (ch.ApplyDamage(baseDmg, 1.0f, 0, transform.position, HitZone.Body))
+                    {
+                        hitHealthSet.Add(ch);
+                        hitConfirmedAny = true;
+                        Vector3 hitPt = col.bounds.center;
+                        CombatEffectsService.Instance.SpawnBloodSplatter(hitPt, -flatFwd, flatFwd, false);
+                        CombatEffectsService.Instance.RegisterFloatingDamage(hitPt + Vector3.up * 0.25f, baseDmg, false);
+                        PlayEffect(CombatEffectsService.GetFleshHitClip(), 0.80f);
+                        HitConfirmed?.Invoke(HitZone.Body, baseDmg, ch.IsDead);
+                    }
+                    continue;
                 }
 
                 DamageableTarget dt = col.GetComponentInParent<DamageableTarget>();
-                if (dt != null && dt.ApplyDamage(stats.baseDamage))
+                if (dt != null && dt.ApplyDamage(baseDmg))
                 {
-                    HitConfirmed?.Invoke(HitZone.Body, stats.baseDamage, dt.IsDead);
-                    break;
+                    hitConfirmedAny = true;
+                    HitConfirmed?.Invoke(HitZone.Body, baseDmg, dt.IsDead);
                 }
+            }
+
+            if (!hitConfirmedAny && Physics.Raycast(eyeOrigin, aimDir, out RaycastHit envHit, reach + 0.5f, hitMask, QueryTriggerInteraction.Ignore) &&
+                envHit.transform != transform && !envHit.transform.IsChildOf(transform))
+            {
+                CombatEffectsService.Instance.SpawnSurfaceImpact(envHit.point, envHit.normal);
             }
         }
 
         private void ExecuteGrenadeThrow(EquippedWeaponInstance nadeSlot)
         {
             WeaponStatsSO stats = nadeSlot.stats;
+            // Strict grenade cap: 2 in BR/Training, 1 per spawn in TDM (even with unlimited training gun ammo)
             nadeSlot.magazineAmmo = Mathf.Max(0, nadeSlot.magazineAmmo - 1);
 
-            Camera cam = cameraController != null ? cameraController.PlayerCamera : Camera.main;
-            Vector3 spawnPos = muzzle != null ? muzzle.position : (transform.position + Vector3.up * 1.5f + transform.forward * 0.6f);
-            Vector3 throwDir = cam != null ? (cam.transform.forward + Vector3.up * 0.18f).normalized : transform.forward;
+            tpsMeleeSwingTimer = 0.24f;
+            AudioClip throwClip = CombatEffectsService.GetKnifeSlashClip();
+            if (throwClip != null)
+                PlayEffect(throwClip, 0.50f);
 
-            if (ExternalNetworkFireHandler != null)
-                ExternalNetworkFireHandler.Invoke(spawnPos, throwDir, stats.weaponId);
+            ComputeGrenadeLaunchParams(stats, out Vector3 spawnPos, out Vector3 launchVelocity);
 
-            if (serverAuthorityHandledExternally)
+            if (serverAuthorityHandledExternally && ExternalNetworkGrenadeHandler != null)
+            {
+                ExternalNetworkGrenadeHandler.Invoke(spawnPos, launchVelocity, stats.weaponId);
                 return;
-
-            GrenadeProjectile proj;
-            if (grenadePrefab != null)
-            {
-                proj = Instantiate(grenadePrefab, spawnPos, Quaternion.identity);
-            }
-            else
-            {
-                GameObject fallback = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                fallback.name = stats.displayName;
-                fallback.transform.position = spawnPos;
-                fallback.transform.localScale = Vector3.one * 0.18f;
-                fallback.AddComponent<Rigidbody>();
-                proj = fallback.AddComponent<GrenadeProjectile>();
             }
 
+            SpawnGrenadeProjectileInstance(
+                spawnPos,
+                launchVelocity,
+                ownerId: 0,
+                fuseSeconds: stats.fuseSeconds,
+                radius: Mathf.Max(7.5f, stats.explosionRadiusMeters),
+                damage: Mathf.Max(135f, stats.baseDamage),
+                authoritativeDamage: true,
+                throwerRoot: gameObject);
+        }
+
+        public static GrenadeProjectile SpawnGrenadeProjectileInstance(
+            Vector3 spawnPos,
+            Vector3 launchVelocity,
+            ulong ownerId,
+            float fuseSeconds,
+            float radius,
+            float damage,
+            bool authoritativeDamage,
+            GameObject throwerRoot = null)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            go.name = "M67_FragGrenade";
+            go.transform.position = spawnPos;
+            go.transform.localScale = new Vector3(0.18f, 0.22f, 0.18f);
+            go.AddComponent<Rigidbody>();
+            GrenadeProjectile proj = go.AddComponent<GrenadeProjectile>();
             Rigidbody rb = proj.GetComponent<Rigidbody>();
-            rb.linearVelocity = throwDir * stats.throwForce;
-            proj.Initialize(0, stats.fuseSeconds, stats.explosionRadiusMeters, stats.baseDamage, true);
+            if (rb != null)
+                rb.linearVelocity = launchVelocity;
+            proj.Initialize(ownerId, fuseSeconds, radius, damage, authoritativeDamage, throwerRoot);
+            return proj;
         }
 
         private void FireLegacy()
@@ -967,6 +1318,7 @@ namespace SixArena.Combat
 
             PlayEffect(fireClip);
             tpsRecoilKick = 1f;
+            tpsFireAimHoldTimer = 0.42f;
 
             Camera cam = cameraController != null ? cameraController.PlayerCamera : Camera.main;
             if (cam == null)
@@ -1009,8 +1361,42 @@ namespace SixArena.Combat
             impactEffect.Play(true);
         }
 
+        public void SetRemoteAimState(bool aiming, Vector3 aimDirection)
+        {
+            if (aimDirection.sqrMagnitude > 0.001f)
+            {
+                externalRemoteAimDir = aimDirection.normalized;
+                hasExternalRemoteAimDir = true;
+            }
+            if (tpsFireAimHoldTimer > 0f)
+                tpsFireAimHoldTimer = Mathf.Max(0f, tpsFireAimHoldTimer - Time.deltaTime);
+            if (tpsMeleeSwingTimer > 0f)
+                tpsMeleeSwingTimer = Mathf.Max(0f, tpsMeleeSwingTimer - Time.deltaTime);
+
+            SetTpsMountTargetState(aiming || tpsFireAimHoldTimer > 0f, isReloading, IsSwitchingWeapon);
+        }
+
+        public void NotifyRemoteShotAimHold(Vector3 shotDirection)
+        {
+            tpsFireAimHoldTimer = 0.42f;
+            tpsRecoilKick = 1f;
+            if (shotDirection.sqrMagnitude > 0.001f)
+            {
+                externalRemoteAimDir = shotDirection.normalized;
+                hasExternalRemoteAimDir = true;
+            }
+        }
+
+        private void SetTpsMountTargetState(bool canAim, bool reloading, bool switching)
+        {
+            cachedTpsCanAim = canAim;
+            cachedTpsReloading = reloading;
+            cachedTpsSwitching = switching;
+        }
+
         private void LateUpdate()
         {
+            UpdateTpsMountPose(cachedTpsCanAim, cachedTpsReloading, cachedTpsSwitching);
             if (activeVisualRig != null)
                 activeVisualRig.UpdateProceduralParts(isReloading, ReloadProgress, Time.deltaTime);
         }
@@ -1022,7 +1408,10 @@ namespace SixArena.Combat
             DestroyVisual(ref backSecondaryVisual);
             activeVisualRig = null;
 
-            bool isFps = cameraController != null && cameraController.IsFirstPerson;
+            if (fpsWeaponAnchor == null && cameraController != null)
+                fpsWeaponAnchor = cameraController.EnsureFirstPersonRig();
+
+            bool isFps = UseFpsViewmodel;
             int bodyLayer = ResolveTpsBodyLayer();
 
             // 1. Active Weapon in Hand (hidden cleanly when Unarmed)
@@ -1076,6 +1465,8 @@ namespace SixArena.Combat
                         SetLayerRecursive(backSecondaryVisual, bodyLayer);
                 }
             }
+
+            cameraController?.NotifyBodyRenderersChanged();
         }
 
         private void CaptureTpsMountBasePose()
@@ -1095,7 +1486,7 @@ namespace SixArena.Combat
             if (!tpsMountBaseCaptured)
                 CaptureTpsMountBasePose();
 
-            bool isFps = cameraController != null && cameraController.IsFirstPerson;
+            bool isFps = UseFpsViewmodel;
             if (isFps)
             {
                 tpsWeaponMount.localPosition = tpsMountBaseLocalPos;
@@ -1112,15 +1503,62 @@ namespace SixArena.Combat
             // Base chest-carry pose matches BGMI / Free Fire tactical rifle hold:
             // aiming brings the stock up toward the shoulder and aligns forward,
             // reloading tilts the magazine port toward the left hand, and firing kicks back.
-            Vector3 offset = Vector3.Lerp(Vector3.zero, new Vector3(0.015f, 0.065f, 0.045f), tpsAimPoseBlend);
+            Vector3 offset = Vector3.Lerp(Vector3.zero, new Vector3(0.02f, 0.075f, 0.06f), tpsAimPoseBlend);
             offset = Vector3.Lerp(offset, new Vector3(-0.035f, -0.04f, 0.025f), tpsReloadPoseBlend);
             if (switching)
                 offset += new Vector3(0f, -0.08f, -0.03f);
             offset += new Vector3(0f, 0.01f * tpsRecoilKick, -0.045f * tpsRecoilKick);
 
-            Quaternion rotDelta = Quaternion.Slerp(Quaternion.identity, Quaternion.Euler(-3f, 22f, 2f), tpsAimPoseBlend);
-            rotDelta = Quaternion.Slerp(rotDelta, Quaternion.Euler(14f, -10f, 22f), tpsReloadPoseBlend);
+            if (isHoldingGrenadeAim)
+                offset += new Vector3(0.06f, 0.16f, 0.08f);
+
+            Quaternion rotDelta = Quaternion.Slerp(Quaternion.identity, Quaternion.Euler(14f, -10f, 22f), tpsReloadPoseBlend);
             rotDelta *= Quaternion.Euler(-4.5f * tpsRecoilKick, 0f, 0f);
+            if (isHoldingGrenadeAim)
+                rotDelta *= Quaternion.Euler(-24f, 10f, -14f);
+
+            // Diagonal top-left to bottom-right knife slash animation (hand + knife)
+            if (tpsMeleeSwingTimer > 0f)
+            {
+                float p = 1f - Mathf.Clamp01(tpsMeleeSwingTimer / 0.36f);
+                Vector3 topLeftOff = new Vector3(-0.20f, 0.24f, 0.08f);
+                Vector3 botRightOff = new Vector3(0.28f, -0.20f, 0.32f);
+                Quaternion topLeftRot = Quaternion.Euler(-42f, -45f, 38f);
+                Quaternion botRightRot = Quaternion.Euler(52f, 58f, -54f);
+
+                if (p < 0.25f)
+                {
+                    float k = p / 0.25f;
+                    offset += Vector3.Lerp(Vector3.zero, topLeftOff, k);
+                    rotDelta *= Quaternion.Slerp(Quaternion.identity, topLeftRot, k);
+                }
+                else if (p < 0.72f)
+                {
+                    float k = (p - 0.25f) / 0.47f;
+                    float smoothK = k * k * (3f - 2f * k);
+                    offset += Vector3.Lerp(topLeftOff, botRightOff, smoothK);
+                    rotDelta *= Quaternion.Slerp(topLeftRot, botRightRot, smoothK);
+                }
+                else
+                {
+                    float k = (p - 0.72f) / 0.28f;
+                    offset += Vector3.Lerp(botRightOff, Vector3.zero, k);
+                    rotDelta *= Quaternion.Slerp(botRightRot, Quaternion.identity, k);
+                }
+
+                // Drive TPS humanoid right shoulder/forearm bones across top-left -> bottom-right as well
+                if (ownerAnimator != null && ownerAnimator.isHuman)
+                {
+                    Transform upperArm = ownerAnimator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                    Transform lowerArm = ownerAnimator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+                    float slashBlend = Mathf.Clamp01((p - 0.20f) / 0.55f);
+                    float activeWeight = p < 0.75f ? 1f : (1f - (p - 0.75f) / 0.25f);
+                    if (upperArm != null)
+                        upperArm.localRotation *= Quaternion.Slerp(Quaternion.identity, Quaternion.Lerp(Quaternion.Euler(-48f, -34f, 26f), Quaternion.Euler(42f, 44f, -38f), slashBlend), activeWeight);
+                    if (lowerArm != null)
+                        lowerArm.localRotation *= Quaternion.Slerp(Quaternion.identity, Quaternion.Lerp(Quaternion.Euler(-22f, -18f, 14f), Quaternion.Euler(26f, 24f, -20f), slashBlend), activeWeight);
+                }
+            }
 
             // Normalize offset against parent bone scale (handles both 1x rigs and 100x Blender Armatures cleanly)
             Vector3 pScale = tpsWeaponMount.parent != null ? tpsWeaponMount.parent.lossyScale : Vector3.one;
@@ -1131,6 +1569,33 @@ namespace SixArena.Combat
 
             tpsWeaponMount.localPosition = tpsMountBaseLocalPos + scaledOffset;
             tpsWeaponMount.localRotation = tpsMountBaseLocalRot * rotDelta;
+
+            // While firing or opening scope, smoothly align barrel directly toward the aim target
+            if (tpsAimPoseBlend > 0.01f && !reloading && !switching)
+            {
+                Vector3 aimDir = transform.forward;
+                Camera cam = cameraController != null && cameraController.enabled ? cameraController.PlayerCamera : null;
+                if (cam != null)
+                {
+                    Vector3 aimTarget = cam.transform.position + cam.transform.forward * 45f;
+                    if (Physics.Raycast(cam.transform.position, cam.transform.forward, out RaycastHit camHit, 120f, hitMask, QueryTriggerInteraction.Ignore) &&
+                        camHit.transform != transform && !camHit.transform.IsChildOf(transform) && camHit.distance > 2.2f)
+                    {
+                        aimTarget = camHit.point;
+                    }
+                    aimDir = (aimTarget - tpsWeaponMount.position).normalized;
+                }
+                else if (hasExternalRemoteAimDir)
+                {
+                    aimDir = externalRemoteAimDir;
+                }
+
+                if (aimDir.sqrMagnitude > 0.001f)
+                {
+                    Quaternion aimWorldRot = Quaternion.LookRotation(aimDir, Vector3.up) * Quaternion.Euler(-4.5f * tpsRecoilKick, 0f, 0f);
+                    tpsWeaponMount.rotation = Quaternion.Slerp(tpsWeaponMount.rotation, aimWorldRot, tpsAimPoseBlend);
+                }
+            }
         }
 
         private int ResolveTpsBodyLayer()

@@ -35,11 +35,14 @@ namespace SixArena.Movement
         private float currentHeight;
         private float previousYaw;
         private float fireFacingHoldTimer;
+        private float weaponSpeedMultiplier = 1f;
         private bool grounded;
         private bool crouched;
         private bool prone;
         private bool dead;
+        private bool knockedDown;
         private bool traversalClimbing;
+        private bool parachuting;
 
         public bool IsGrounded => grounded;
         public bool IsCrouched => crouched;
@@ -47,6 +50,7 @@ namespace SixArena.Movement
         public bool IsSliding { get; private set; }
         public bool IsVaulting { get; private set; }
         public bool IsClimbing { get; private set; }
+        public bool IsParachuting => parachuting;
         public bool JumpStartedThisFrame { get; private set; }
         public bool LandedThisFrame { get; private set; }
         public float HorizontalSpeed => horizontalVelocity.magnitude;
@@ -107,6 +111,8 @@ namespace SixArena.Movement
             grounded = verticalVelocity <= 0.1f && ProbeGround(!wasGrounded, out groundNormal);
             if (grounded)
                 GroundNormal = groundNormal;
+            if (parachuting && grounded)
+                SetParachuteMode(false);
 
             Vector2 input = Vector2.ClampMagnitude(command.Move, 1f);
             Quaternion cameraRotation = Quaternion.Euler(0f, cameraYaw, 0f);
@@ -137,9 +143,15 @@ namespace SixArena.Movement
             {
                 IsSliding = false;
                 slideTimeRemaining = 0f;
-                float targetSpeed = GetTargetSpeed(command);
+                float targetSpeed = knockedDown
+                    ? 1.15f
+                    : parachuting
+                    ? (command.SprintHeld ? 11f : 7.5f)
+                    : GetTargetSpeed(command);
                 Vector3 targetVelocity = wishDirection * targetSpeed;
-                float acceleration = grounded
+                float acceleration = parachuting
+                    ? 10f
+                    : grounded
                     ? (wishDirection.sqrMagnitude > 0.001f ? settings.GroundAcceleration : settings.GroundDeceleration)
                     : settings.AirAcceleration;
 
@@ -152,13 +164,13 @@ namespace SixArena.Movement
             ApplyCapsuleHeight(command, deltaTime);
 
             bool triggeredTraversal = false;
-            if (command.JumpPressed && grounded && !IsSliding && !prone && !crouched && input.y > 0.25f)
+            if (!knockedDown && command.JumpPressed && grounded && !IsSliding && !prone && !crouched && input.y > 0.25f)
                 triggeredTraversal = TryStartVaultOrClimb(forward);
 
             if (triggeredTraversal)
                 return;
 
-            if (command.JumpPressed && grounded && !IsSliding && !crouched && !prone)
+            if (!knockedDown && command.JumpPressed && grounded && !IsSliding && !crouched && !prone)
             {
                 verticalVelocity = Mathf.Sqrt(settings.JumpHeight * -2f * settings.Gravity);
                 grounded = false;
@@ -170,7 +182,8 @@ namespace SixArena.Movement
             }
             else
             {
-                verticalVelocity = Mathf.Max(verticalVelocity + settings.Gravity * deltaTime, -settings.TerminalVelocity);
+                float terminalVelocity = parachuting ? 8f : settings.TerminalVelocity;
+                verticalVelocity = Mathf.Max(verticalVelocity + settings.Gravity * deltaTime, -terminalVelocity);
             }
 
             if (command.FirePressed || command.FireHeld)
@@ -216,6 +229,9 @@ namespace SixArena.Movement
             if (grounded && verticalVelocity < 0f)
                 verticalVelocity = -2f;
 
+            if (parachuting && grounded)
+                SetParachuteMode(false);
+
             LandedThisFrame = !wasGrounded && grounded;
 
             Vector3 localVel = transform.InverseTransformDirection(horizontalVelocity);
@@ -238,6 +254,18 @@ namespace SixArena.Movement
             }
         }
 
+        public void SetKnockedDown(bool value)
+        {
+            knockedDown = value;
+            if (knockedDown)
+            {
+                IsSliding = false;
+                slideTimeRemaining = 0f;
+                crouched = false;
+                prone = true;
+            }
+        }
+
         public void ResetMotion(Vector3 position, Quaternion rotation)
         {
             if (characterController != null)
@@ -253,6 +281,7 @@ namespace SixArena.Movement
             prone = false;
             crouched = false;
             dead = false;
+            knockedDown = false;
             grounded = false;
             LocalMoveInput = Vector2.zero;
             previousYaw = rotation.eulerAngles.y;
@@ -285,6 +314,12 @@ namespace SixArena.Movement
 
         private void UpdateStanceRequests(CharacterCommand command)
         {
+            if (knockedDown)
+            {
+                prone = true;
+                crouched = false;
+                return;
+            }
             // Crouch and Prone disabled: fighter stays upright in BGMI/Free Fire combat stance
             crouched = false;
             prone = false;
@@ -292,12 +327,13 @@ namespace SixArena.Movement
 
         private void ApplyCapsuleHeight(CharacterCommand command, float deltaTime)
         {
-            float requestedHeight = settings.StandingHeight;
+            float requestedHeight = knockedDown ? settings.StandingHeight * 0.48f : settings.StandingHeight;
             currentHeight = Mathf.MoveTowards(currentHeight, requestedHeight, settings.StanceChangeSpeed * deltaTime);
             characterController.height = currentHeight;
             characterController.center = Vector3.up * (currentHeight * 0.5f);
             crouched = false;
-            prone = false;
+            prone = knockedDown;
+            crouched = false;
         }
 
         private bool TryStartVaultOrClimb(Vector3 forward)
@@ -363,6 +399,23 @@ namespace SixArena.Movement
             }
         }
 
+        public void SetWeaponSpeedMultiplier(float multiplier)
+        {
+            weaponSpeedMultiplier = Mathf.Clamp(multiplier, 0.55f, 1.45f);
+        }
+
+        public void SetParachuteMode(bool enabledParachute)
+        {
+            parachuting = enabledParachute;
+            if (parachuting)
+            {
+                IsSliding = false;
+                slideTimeRemaining = 0f;
+                crouched = false;
+                prone = false;
+            }
+        }
+
         private float GetTargetSpeed(CharacterCommand command)
         {
             if (prone)
@@ -370,12 +423,12 @@ namespace SixArena.Movement
             if (command.CrouchHeld || crouched)
                 return settings.CrouchSpeed;
             if (command.AimHeld)
-                return settings.AimSpeed;
+                return settings.AimSpeed * Mathf.Min(1f, weaponSpeedMultiplier);
             if (command.SprintHeld && command.Move.y > 0.15f)
-                return settings.SprintSpeed;
+                return settings.SprintSpeed * weaponSpeedMultiplier;
             if (command.WalkHeld)
-                return settings.WalkSpeed;
-            return settings.RunSpeed;
+                return settings.WalkSpeed * weaponSpeedMultiplier;
+            return settings.RunSpeed * weaponSpeedMultiplier;
         }
 
         private bool ProbeGround(bool strictAirborne, out Vector3 normal)

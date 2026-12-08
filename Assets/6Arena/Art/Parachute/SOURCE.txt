@@ -1,0 +1,4 @@
+﻿Source: https://mint.gg/free-3d-models/round-parachute
+Original model download: https://cdn.mint.gg/owned-artifacts/26a4da4f123339113f5f21efd0bfa34d3d1ce42b4175d5d5ea039b499ed09a10
+License: CC0 1.0 Universal (public domain dedication).
+The Unity runtime OBJ is derived from the GLB. Its lower supply crate was removed; the canopy, suspension cords, and diffuse fabric texture were retained.

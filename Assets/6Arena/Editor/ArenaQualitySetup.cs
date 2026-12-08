@@ -167,11 +167,11 @@ namespace SixArena.Editor
                 }
             }
 
-            // Default Standalone to HIGH (index 2) and Server to LOW (index 0).
+            // Default Standalone to MEDIUM (index 1) and Server to LOW (index 0).
             SerializedProperty currentQuality = qs.FindProperty("m_CurrentQuality");
             if (currentQuality != null)
             {
-                currentQuality.intValue = 2;
+                currentQuality.intValue = 1;
             }
 
             SerializedProperty perPlatform = qs.FindProperty("m_PerPlatformDefaultQuality");
@@ -184,7 +184,7 @@ namespace SixArena.Editor
                     SerializedProperty val = pair.FindPropertyRelative("second");
                     if (key != null && val != null)
                     {
-                        if (key.stringValue == "Standalone") val.intValue = 2;
+                        if (key.stringValue == "Standalone") val.intValue = 1;
                         else if (key.stringValue == "Server") val.intValue = 0;
                     }
                 }

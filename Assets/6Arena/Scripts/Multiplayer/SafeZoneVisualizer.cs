@@ -59,14 +59,29 @@ namespace SixArena.Multiplayer
 
         private void LateUpdate()
         {
-            if (ringTransform == null || ZoneManager.Instance == null || !ZoneManager.Instance.IsZoneActive)
+            if (ringTransform == null)
                 return;
+
+            bool tdmActive = MatchManager.Instance != null && MatchManager.Instance.IsTeamDeathmatch;
+            if (tdmActive || ZoneManager.Instance == null || !ZoneManager.Instance.IsZoneActive)
+            {
+                if (ringTransform.gameObject.activeSelf)
+                    ringTransform.gameObject.SetActive(false);
+                return;
+            }
+
+            float r = ZoneManager.Instance.CurrentRadius;
+            if (r <= 0.05f)
+            {
+                if (ringTransform.gameObject.activeSelf)
+                    ringTransform.gameObject.SetActive(false);
+                return;
+            }
 
             if (!ringTransform.gameObject.activeSelf)
                 ringTransform.gameObject.SetActive(true);
 
             Vector3 c = ZoneManager.Instance.CurrentCenter;
-            float r = Mathf.Max(1f, ZoneManager.Instance.CurrentRadius);
             ringTransform.position = new Vector3(c.x, wallHeight * 0.5f, c.z);
             ringTransform.localScale = new Vector3(r * 2f, wallHeight * 0.5f, r * 2f);
         }

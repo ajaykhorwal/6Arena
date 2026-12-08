@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using SixArena.Core;
 using SixArena.Movement;
 using UnityEngine;
 
@@ -56,6 +58,7 @@ namespace SixArena.Player
         [SerializeField, Min(0f)] private float sprintFovBoost = 6f;
 
         private readonly RaycastHit[] cameraHits = new RaycastHit[CameraHitCapacity];
+        private readonly List<Renderer> localBodyRenderers = new List<Renderer>();
         private float yaw;
         private float pitch = 12f;
         private float recoilPitchOffset;
@@ -73,18 +76,27 @@ namespace SixArena.Player
         private float damageRollOffset;
         private bool aimHeld;
         private bool isLocallyOwned;
+        private bool hasCapturedOriginalMask;
+        private bool viewmodelSuppressed;
+        private bool lastAppliedHideBody;
+        private bool lastAppliedFpsViewmodel;
+        private int lastScannedChildCount = -1;
         private int originalCullingMask = -1;
         private int localBodyLayer = -1;
         private int fpsViewLayer = -1;
+        private int hitboxLayer = -1;
 
         public float Yaw => yaw;
         public float Pitch => pitch;
         public Camera PlayerCamera => playerCamera;
         public CameraPerspectiveMode PerspectiveMode => perspectiveMode;
         public bool IsFirstPerson => perspectiveMode == CameraPerspectiveMode.FirstPerson;
+        public bool ShouldUseFirstPersonViewmodel => isLocallyOwned && !viewmodelSuppressed && (IsFirstPerson || externalScopeBlend >= 0.18f);
+        public bool ShouldHideLocalBody => isLocallyOwned && (IsFirstPerson || fpsBlendFactor > 0.12f || externalScopeBlend > 0.12f || currentDistance < 0.85f);
         public FirstPersonViewRig FirstPersonRig => firstPersonRig;
 
         public event Action<CameraPerspectiveMode> PerspectiveChanged;
+        public event Action<bool> ViewmodelModeChanged;
 
         private void Awake()
         {
@@ -99,10 +111,15 @@ namespace SixArena.Player
 
             localBodyLayer = LayerMask.NameToLayer(localBodyLayerName);
             fpsViewLayer = LayerMask.NameToLayer(fpsViewLayerName);
+            hitboxLayer = LayerMask.NameToLayer(GameConstants.LayerHitbox);
 
             if (playerCamera != null)
             {
-                originalCullingMask = playerCamera.cullingMask;
+                if (!hasCapturedOriginalMask)
+                {
+                    originalCullingMask = playerCamera.cullingMask;
+                    hasCapturedOriginalMask = true;
+                }
                 currentFov = IsFirstPerson ? fpsDefaultFov : tpsDefaultFov;
                 playerCamera.fieldOfView = currentFov;
             }
@@ -179,7 +196,64 @@ namespace SixArena.Player
                 playerCamera.enabled = locallyOwned;
             if (playerAudioListener != null)
                 playerAudioListener.enabled = locallyOwned;
+            if (locallyOwned)
+            {
+                EnsureFirstPersonRig();
+                RefreshLocalBodyRenderers(forceRescan: true);
+            }
             ApplyPerspectiveCulling();
+        }
+
+        public void SetViewmodelSuppressed(bool suppressed)
+        {
+            if (viewmodelSuppressed == suppressed)
+                return;
+            viewmodelSuppressed = suppressed;
+            ApplyPerspectiveCulling();
+        }
+
+        public void NotifyBodyRenderersChanged()
+        {
+            if (!isLocallyOwned)
+                return;
+            RefreshLocalBodyRenderers(forceRescan: true);
+            ApplyPerspectiveCulling();
+        }
+
+        public Transform EnsureFirstPersonRig()
+        {
+            if (firstPersonRig == null)
+                firstPersonRig = GetComponentInChildren<FirstPersonViewRig>(true);
+
+            if (firstPersonRig == null && playerCamera != null)
+            {
+                Transform rigTransform = playerCamera.transform.Find("FirstPersonRig");
+                if (rigTransform == null)
+                {
+                    rigTransform = new GameObject("FirstPersonRig").transform;
+                    rigTransform.SetParent(playerCamera.transform, false);
+                }
+                firstPersonRig = rigTransform.gameObject.GetComponent<FirstPersonViewRig>();
+                if (firstPersonRig == null)
+                    firstPersonRig = rigTransform.gameObject.AddComponent<FirstPersonViewRig>();
+            }
+
+            if (firstPersonRig != null && firstPersonRig.WeaponAnchor == null)
+            {
+                Transform anchor = firstPersonRig.transform.Find("WeaponAnchor");
+                if (anchor == null)
+                {
+                    anchor = new GameObject("WeaponAnchor").transform;
+                    anchor.SetParent(firstPersonRig.transform, false);
+                }
+                if (fpsViewLayer < 0)
+                    fpsViewLayer = LayerMask.NameToLayer(fpsViewLayerName);
+                if (fpsViewLayer >= 0)
+                    anchor.gameObject.layer = fpsViewLayer;
+                firstPersonRig.Configure(anchor, null);
+            }
+
+            return firstPersonRig != null ? firstPersonRig.WeaponAnchor : null;
         }
 
         public void Follow()
@@ -216,7 +290,24 @@ namespace SixArena.Player
             float targetShoulder = Mathf.Lerp(baseShoulder, 0f, fpsBlendFactor);
             currentShoulderOffset = Mathf.SmoothDamp(currentShoulderOffset, targetShoulder, ref shoulderVelocity, positionSmoothTime);
 
-            Vector3 origin = cameraPivot.position + cameraPivot.right * currentShoulderOffset;
+            Vector3 baseOrigin = cameraPivot.position;
+            float safeShoulder = currentShoulderOffset;
+            if (Mathf.Abs(currentShoulderOffset) > 0.02f)
+            {
+                Vector3 sDir = cameraPivot.right * Mathf.Sign(currentShoulderOffset);
+                float sDist = Mathf.Abs(currentShoulderOffset);
+                int sHits = Physics.SphereCastNonAlloc(baseOrigin, collisionRadius * 0.65f, sDir, cameraHits, sDist, collisionMask, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < sHits; i++)
+                {
+                    Transform ht = cameraHits[i].transform;
+                    if (ht == transform || ht.IsChildOf(transform))
+                        continue;
+                    sDist = Mathf.Min(sDist, Mathf.Max(0f, cameraHits[i].distance - collisionPadding * 0.5f));
+                }
+                safeShoulder = sDist * Mathf.Sign(currentShoulderOffset);
+            }
+
+            Vector3 origin = baseOrigin + cameraPivot.right * safeShoulder;
             Vector3 castDirection = -cameraPivot.forward;
             float safeDistance = requestedDistance;
 
@@ -263,6 +354,13 @@ namespace SixArena.Player
                 : (aimHeld ? baseFov - 12f : baseFov + (sprinting ? sprintFovBoost : 0f));
             currentFov = Mathf.MoveTowards(currentFov, desiredFov, dt * 160f);
             playerCamera.fieldOfView = currentFov;
+
+            if (ShouldHideLocalBody != lastAppliedHideBody ||
+                ShouldUseFirstPersonViewmodel != lastAppliedFpsViewmodel ||
+                transform.childCount != lastScannedChildCount)
+            {
+                ApplyPerspectiveCulling();
+            }
         }
 
         public void Configure(Transform target, Transform pivot, Camera cameraComponent, AudioListener audioListener)
@@ -271,8 +369,11 @@ namespace SixArena.Player
             cameraPivot = pivot;
             playerCamera = cameraComponent;
             playerAudioListener = audioListener;
-            if (playerCamera != null)
+            if (playerCamera != null && !hasCapturedOriginalMask)
+            {
                 originalCullingMask = playerCamera.cullingMask;
+                hasCapturedOriginalMask = true;
+            }
             ApplyMovementSettings();
             currentDistance = IsFirstPerson ? 0f : followDistance;
             currentPivotHeight = IsFirstPerson ? fpsStandingHeight : followHeight;
@@ -298,10 +399,11 @@ namespace SixArena.Player
 
         public void SetScopeBlend(float blend)
         {
-            bool wasScoped = externalScopeBlend >= 0.78f;
-            externalScopeBlend = Mathf.Clamp01(blend);
-            bool isScoped = externalScopeBlend >= 0.78f;
-            if (wasScoped != isScoped)
+            float next = Mathf.Clamp01(blend);
+            if (Mathf.Approximately(externalScopeBlend, next))
+                return;
+            externalScopeBlend = next;
+            if (ShouldHideLocalBody != lastAppliedHideBody || ShouldUseFirstPersonViewmodel != lastAppliedFpsViewmodel)
                 ApplyPerspectiveCulling();
         }
 
@@ -310,13 +412,61 @@ namespace SixArena.Player
             return Mathf.Lerp(followHeight, fpsStandingHeight, fpsBlendFactor);
         }
 
+        private void RefreshLocalBodyRenderers(bool forceRescan)
+        {
+            if (!isLocallyOwned)
+                return;
+            if (!forceRescan && transform.childCount == lastScannedChildCount)
+                return;
+
+            lastScannedChildCount = transform.childCount;
+            localBodyRenderers.Clear();
+
+            if (localBodyLayer < 0)
+                localBodyLayer = LayerMask.NameToLayer(localBodyLayerName);
+            if (fpsViewLayer < 0)
+                fpsViewLayer = LayerMask.NameToLayer(fpsViewLayerName);
+            if (hitboxLayer < 0)
+                hitboxLayer = LayerMask.NameToLayer(GameConstants.LayerHitbox);
+
+            Transform fpsRoot = firstPersonRig != null ? firstPersonRig.transform : null;
+            foreach (Renderer r in GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null)
+                    continue;
+                if (r is ParticleSystemRenderer || r is LineRenderer || r is TrailRenderer)
+                    continue;
+                if (fpsRoot != null && r.transform.IsChildOf(fpsRoot))
+                    continue;
+                if (r.GetComponentInParent<FirstPersonViewRig>(true) != null)
+                    continue;
+                if (hitboxLayer >= 0 && r.gameObject.layer == hitboxLayer)
+                    continue;
+
+                localBodyRenderers.Add(r);
+                if (localBodyLayer >= 0 && r.gameObject.layer != localBodyLayer)
+                    r.gameObject.layer = localBodyLayer;
+            }
+        }
+
         private void ApplyPerspectiveCulling()
         {
-            if (playerCamera != null && originalCullingMask != -1)
-            {
-                bool showFpsArms = IsFirstPerson && isLocallyOwned;
-                bool hideLocalBody = (IsFirstPerson || externalScopeBlend >= 0.78f) && isLocallyOwned;
+            if (isLocallyOwned)
+                RefreshLocalBodyRenderers(forceRescan: false);
 
+            bool showFpsViewmodel = ShouldUseFirstPersonViewmodel;
+            bool hideLocalBody = ShouldHideLocalBody;
+            bool prevFpsViewmodel = lastAppliedFpsViewmodel;
+            lastAppliedHideBody = hideLocalBody;
+            lastAppliedFpsViewmodel = showFpsViewmodel;
+
+            if (localBodyLayer < 0)
+                localBodyLayer = LayerMask.NameToLayer(localBodyLayerName);
+            if (fpsViewLayer < 0)
+                fpsViewLayer = LayerMask.NameToLayer(fpsViewLayerName);
+
+            if (playerCamera != null && hasCapturedOriginalMask)
+            {
                 int mask = originalCullingMask;
                 if (hideLocalBody && localBodyLayer >= 0)
                     mask &= ~(1 << localBodyLayer);
@@ -325,15 +475,30 @@ namespace SixArena.Player
 
                 if (fpsViewLayer >= 0)
                 {
-                    if (showFpsArms) mask |= 1 << fpsViewLayer;
+                    if (showFpsViewmodel) mask |= 1 << fpsViewLayer;
                     else mask &= ~(1 << fpsViewLayer);
                 }
 
                 playerCamera.cullingMask = mask;
+                if (isLocallyOwned)
+                    playerCamera.nearClipPlane = showFpsViewmodel ? 0.04f : 0.06f;
+            }
+
+            // Fallback visibility guard only when LocalPlayerModel layer does not exist in test/runtime setup
+            if (isLocallyOwned && localBodyLayer < 0)
+            {
+                for (int i = 0; i < localBodyRenderers.Count; i++)
+                {
+                    if (localBodyRenderers[i] != null)
+                        localBodyRenderers[i].enabled = !hideLocalBody;
+                }
             }
 
             if (firstPersonRig != null)
-                firstPersonRig.SetFirstPersonActive(IsFirstPerson && isLocallyOwned);
+                firstPersonRig.SetFirstPersonActive(showFpsViewmodel);
+
+            if (prevFpsViewmodel != showFpsViewmodel)
+                ViewmodelModeChanged?.Invoke(showFpsViewmodel);
         }
     }
 }

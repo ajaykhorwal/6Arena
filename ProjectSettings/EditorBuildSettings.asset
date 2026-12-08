@@ -12,8 +12,8 @@ EditorBuildSettings:
     path: Assets/6Arena/Scenes/Battlefield/Battlefield.unity
     guid: 465686d2634f1394db0fcf630529d55f
   - enabled: 1
-    path: Assets/6Arena/Scenes/Training/CharacterTest.unity
-    guid: 81b557b32dfff404f904e925eb0d8cb4
+    path: Assets/6Arena/Scenes/BRIsland/BRIsland.unity
+    guid: 69218bdfdc8d87f41b2451ea0aa8a604
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
   m_UseUCBPForAssetBundles: 0

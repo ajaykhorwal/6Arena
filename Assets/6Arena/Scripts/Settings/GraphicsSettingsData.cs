@@ -28,12 +28,12 @@ namespace SixArena.Settings
     public class PlayerUserSettings
     {
         // Graphics
-        public GraphicsQualityPreset graphicsPreset = GraphicsQualityPreset.High;
+        public GraphicsQualityPreset graphicsPreset = GraphicsQualityPreset.Medium;
         public int resolutionWidth = 1920;
         public int resolutionHeight = 1080;
         public bool fullscreen = true;
         public int textureQuality = 0; // 0 = Full Res, 1 = Half, 2 = Quarter
-        public int shadowQuality = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra
+        public int shadowQuality = 1;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra
         public AntiAliasingChoice antiAliasing = AntiAliasingChoice.SMAA;
         public int effectsQuality = 2;
         public float viewDistanceScale = 1.0f;

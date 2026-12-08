@@ -7,6 +7,7 @@ using SixArena.Movement;
 using SixArena.Player;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace SixArena.Multiplayer
 {
@@ -80,10 +81,11 @@ namespace SixArena.Multiplayer
         [SerializeField] private WeaponController weaponController;
         [SerializeField] private LocalCharacterDriver localDriver;
         [SerializeField] private FirstPersonViewRig firstPersonRig;
+        private ParachuteVisual parachuteVisual;
 
-        [Header("60Hz Realtime Sync & Lag Compensation")]
-        [SerializeField, Range(15f, 60f)] private float networkSendRateHz = 60f;
-        [SerializeField, Range(0.015f, 0.12f)] private float remoteInterpolationDelay = 0.036f;
+        [Header("Realtime Sync & Lag Compensation")]
+        [SerializeField, Range(15f, 60f)] private float networkSendRateHz = 30f;
+        [SerializeField, Range(0.015f, 0.12f)] private float remoteInterpolationDelay = 0.045f;
         [SerializeField] private LayerMask serverHitMask = ~0;
 
         public readonly NetworkVariable<NetworkPlayerNameData> NetPlayerName = new NetworkVariable<NetworkPlayerNameData>(
@@ -94,8 +96,11 @@ namespace SixArena.Multiplayer
         public readonly NetworkVariable<byte> NetCharacterIndex = new NetworkVariable<byte>(
             0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
+        public readonly NetworkVariable<byte> NetTeamId = new NetworkVariable<byte>(
+            0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
         public readonly NetworkVariable<float> NetHealth = new NetworkVariable<float>(
-            100f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+            200f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
         public readonly NetworkVariable<float> NetArmor = new NetworkVariable<float>(
             0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
@@ -104,6 +109,9 @@ namespace SixArena.Multiplayer
             false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
         public readonly NetworkVariable<bool> NetIsKnockedDown = new NetworkVariable<bool>(
+            false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+        public readonly NetworkVariable<bool> NetIsParachuting = new NetworkVariable<bool>(
             false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
         public readonly NetworkVariable<int> NetKills = new NetworkVariable<int>(
@@ -152,6 +160,7 @@ namespace SixArena.Multiplayer
         private float lastNetVarFallbackTime;
         private float lastServerFireTime;
         private float lastServerSampleTime;
+        private Vector3 lastServerAuthoritativePos;
         private bool hasServerPose;
         private Vector3 lastSentPosition;
         private float lastSentYaw;
@@ -165,8 +174,12 @@ namespace SixArena.Multiplayer
         private float remotePrevYaw;
         private bool remoteClockInitialized;
         private bool remoteJumpQueued;
+        private bool parachuteLandingRequested;
+        private float ignoreReplicatedDeathUntilUnscaled;
 
         public static event Action<ulong, ulong, WeaponId> ServerKillConfirmed;
+        public static event Action<ulong, ulong> ServerKnockConfirmed;
+        public static event Action<ulong, ulong, WeaponId, bool> ServerKillDetailedConfirmed;
         public static event Action<HitZone, float, bool> LocalHitMarkerConfirmed;
 
         private void Awake()
@@ -180,6 +193,9 @@ namespace SixArena.Multiplayer
             if (weaponController == null) weaponController = GetComponent<WeaponController>();
             if (localDriver == null) localDriver = GetComponent<LocalCharacterDriver>();
             if (firstPersonRig == null) firstPersonRig = GetComponentInChildren<FirstPersonViewRig>(true);
+            parachuteVisual = GetComponent<ParachuteVisual>();
+            if (parachuteVisual == null)
+                parachuteVisual = gameObject.AddComponent<ParachuteVisual>();
         }
 
         public override void OnNetworkSpawn()
@@ -212,7 +228,10 @@ namespace SixArena.Multiplayer
             {
                 motor.enabled = isLocalOwner;
                 if (isLocalOwner)
+                {
                     motor.ResetMotion(transform.position, transform.rotation);
+                    motor.SetParachuteMode(NetIsParachuting.Value);
+                }
             }
 
             if (weaponController != null)
@@ -222,6 +241,8 @@ namespace SixArena.Multiplayer
                 {
                     weaponController.ExternalNetworkFireBatchHandler = HandleLocalWeaponFireBatch;
                     weaponController.ExternalNetworkFireHandler = HandleLocalWeaponFire;
+                    weaponController.ExternalNetworkMeleeHandler = HandleLocalMelee;
+                    weaponController.ExternalNetworkGrenadeHandler = HandleLocalGrenade;
                     weaponController.ExternalNetworkSlotSwitchHandler = HandleLocalSlotSwitch;
                     weaponController.ExternalNetworkReloadHandler = HandleLocalReload;
                 }
@@ -229,7 +250,10 @@ namespace SixArena.Multiplayer
 
             if (IsServer)
             {
+                GrenadeProjectile.VictimDamaged -= OnServerGrenadeVictimDamaged;
+                GrenadeProjectile.VictimDamaged += OnServerGrenadeVictimDamaged;
                 hasServerPose = true;
+                lastServerAuthoritativePos = transform.position;
                 NetPosition.Value = transform.position;
                 NetYaw.Value = transform.eulerAngles.y;
                 RecordServerPoseSample(GetServerNow(), transform.position, transform.eulerAngles.y);
@@ -252,11 +276,13 @@ namespace SixArena.Multiplayer
             NetArmor.OnValueChanged += OnReplicatedArmorChanged;
             NetIsDead.OnValueChanged += OnReplicatedDeathChanged;
             NetIsKnockedDown.OnValueChanged += OnReplicatedKnockdownChanged;
+            NetIsParachuting.OnValueChanged += OnParachutingChanged;
             NetActiveSlot.OnValueChanged += OnReplicatedWeaponSlotChanged;
             NetLoadoutPrimaryWeapon.OnValueChanged += OnReplicatedLoadoutChanged;
             NetLoadoutSecondaryWeapon.OnValueChanged += OnReplicatedLoadoutChanged;
 
             ApplyReplicatedLoadout();
+            parachuteVisual?.SetDeployed(NetIsParachuting.Value);
 
             if (!isLocalOwner)
             {
@@ -269,6 +295,10 @@ namespace SixArena.Multiplayer
                 remotePrevYaw = NetYaw.Value;
                 if (NetPosition.Value != Vector3.zero && Vector3.Distance(transform.position, NetPosition.Value) > 0.1f)
                     transform.SetPositionAndRotation(NetPosition.Value, Quaternion.Euler(0f, NetYaw.Value, 0f));
+                if (animationDriver != null)
+                    animationDriver.SetDead(NetIsDead.Value);
+                if (weaponController != null)
+                    weaponController.SetDeadState(NetIsDead.Value);
             }
         }
 
@@ -278,6 +308,7 @@ namespace SixArena.Multiplayer
 
             if (IsServer && health != null)
             {
+                GrenadeProjectile.VictimDamaged -= OnServerGrenadeVictimDamaged;
                 health.HealthChanged -= OnServerHealthChanged;
                 health.ArmorChanged -= OnServerArmorChanged;
                 health.Died -= OnServerDied;
@@ -290,6 +321,7 @@ namespace SixArena.Multiplayer
             NetArmor.OnValueChanged -= OnReplicatedArmorChanged;
             NetIsDead.OnValueChanged -= OnReplicatedDeathChanged;
             NetIsKnockedDown.OnValueChanged -= OnReplicatedKnockdownChanged;
+            NetIsParachuting.OnValueChanged -= OnParachutingChanged;
             NetActiveSlot.OnValueChanged -= OnReplicatedWeaponSlotChanged;
             NetLoadoutPrimaryWeapon.OnValueChanged -= OnReplicatedLoadoutChanged;
             NetLoadoutSecondaryWeapon.OnValueChanged -= OnReplicatedLoadoutChanged;
@@ -303,6 +335,11 @@ namespace SixArena.Multiplayer
 
             if (IsOwner)
             {
+                if (NetIsParachuting.Value && motor != null && !motor.IsParachuting && !parachuteLandingRequested)
+                {
+                    parachuteLandingRequested = true;
+                    ReportParachuteLandedRpc();
+                }
                 if (motor != null && motor.JumpStartedThisFrame)
                     pendingJumpFlag = true;
                 SyncOwnerMovementToServer();
@@ -324,7 +361,7 @@ namespace SixArena.Multiplayer
             if (now < nextSyncTime)
                 return;
 
-            nextSyncTime = now + (1f / Mathf.Clamp(networkSendRateHz, 15f, 60f));
+            nextSyncTime = now + (1f / Mathf.Clamp(networkSendRateHz, 15f, 35f));
             Vector3 pos = transform.position;
             float yaw = transform.eulerAngles.y;
             float aimPitch = cameraController != null ? cameraController.Pitch : 0f;
@@ -442,6 +479,8 @@ namespace SixArena.Multiplayer
 
                 if (weaponController != null)
                 {
+                    Vector3 remoteAimDir = Quaternion.Euler(Mathf.Clamp(targetPitch, -75f, 75f), yawSmooth, 0f) * Vector3.forward;
+                    weaponController.SetRemoteAimState(aiming, remoteAimDir);
                     animationDriver.SetWeaponState(
                         weaponController.GetAnimationWeaponType(),
                         weaponController.HasWeaponEquipped,
@@ -537,11 +576,23 @@ namespace SixArena.Multiplayer
 
         private void HandleLocalWeaponFireBatch(Vector3 origin, Vector3[] directions, WeaponId weaponId, Vector3 visualMuzzle)
         {
-            if (!IsOwner || directions == null || directions.Length == 0)
+            if (!IsOwner || NetIsParachuting.Value || directions == null || directions.Length == 0)
                 return;
 
             float shotTime = GetServerNow();
             SubmitWeaponFireBatchRpc(origin, directions, (byte)weaponId, visualMuzzle, shotTime);
+        }
+
+        private void HandleLocalMelee(Vector3 eyeOrigin, Vector3 aimDir, WeaponId weaponId)
+        {
+            if (IsOwner)
+                SubmitMeleeAttackRpc(eyeOrigin, aimDir, (byte)weaponId, GetServerNow());
+        }
+
+        private void HandleLocalGrenade(Vector3 spawnPos, Vector3 launchVelocity, WeaponId weaponId)
+        {
+            if (IsOwner)
+                SubmitGrenadeThrowRpc(spawnPos, launchVelocity, (byte)weaponId);
         }
 
         private void HandleLocalSlotSwitch(WeaponSlot slot)
@@ -562,30 +613,49 @@ namespace SixArena.Multiplayer
             float now = GetServerNow();
             float dt = hasServerPose ? Mathf.Clamp(now - lastServerSampleTime, 0.005f, 0.5f) : 0.1f;
 
+            Vector3 referencePos = hasServerPose ? lastServerAuthoritativePos : transform.position;
             float maxAllowedStep = 18f * dt + 2.5f;
-            if (!hasServerPose || Vector3.Distance(transform.position, position) <= maxAllowedStep)
+            bool withinIslandBounds = !string.Equals(SceneManager.GetActiveScene().name, GameConstants.SceneBRIsland, StringComparison.OrdinalIgnoreCase)
+                || IsWithinBRIslandPlayableBounds(position, NetIsParachuting.Value);
+            if (withinIslandBounds && (!hasServerPose || Vector3.Distance(referencePos, position) <= maxAllowedStep))
             {
                 hasServerPose = true;
                 lastServerSampleTime = now;
-                transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+                lastServerAuthoritativePos = position;
+                Vector2 clampedMove = Vector2.ClampMagnitude(moveInput, 1f);
+
+                if (IsOwner)
+                    transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+                else
+                    PushRemoteSnapshot(now, position, yaw, aimPitch, velocity, clampedMove, stanceFlags, jumpTriggered);
+
                 RecordServerPoseSample(now, position, yaw);
 
-                if (Time.unscaledTime - lastNetVarFallbackTime >= 0.2f)
+                if (Time.unscaledTime - lastNetVarFallbackTime >= 0.35f)
                 {
                     lastNetVarFallbackTime = Time.unscaledTime;
                     NetPosition.Value = position;
                     NetYaw.Value = yaw;
-                    NetMoveInput.Value = Vector2.ClampMagnitude(moveInput, 1f);
+                    NetMoveInput.Value = clampedMove;
                     NetStanceFlags.Value = stanceFlags;
                 }
 
-                BroadcastRealtimeSnapshotRpc(now, position, yaw, aimPitch, velocity, Vector2.ClampMagnitude(moveInput, 1f), stanceFlags, jumpTriggered);
+                BroadcastRealtimeSnapshotRpc(now, position, yaw, aimPitch, velocity, clampedMove, stanceFlags, jumpTriggered);
             }
             else
             {
                 // Anti-cheat / desync correction back to authoritative server position
-                TeleportOwnerRpc(transform.position, transform.eulerAngles.y, RpcTarget.Single(OwnerClientId, RpcTargetUse.Temp));
+                TeleportOwnerRpc(lastServerAuthoritativePos, transform.eulerAngles.y, RpcTarget.Single(OwnerClientId, RpcTargetUse.Temp));
             }
+        }
+
+        private static bool IsWithinBRIslandPlayableBounds(Vector3 pos, bool parachuting)
+        {
+            float maxHeight = parachuting ? 215f : 42f;
+            if (pos.y < 3.5f || pos.y > maxHeight) return false;
+            float dx = pos.x - 125f;
+            float dz = pos.z - 125f;
+            return (dx * dx + dz * dz) <= 112f * 112f;
         }
 
         [Rpc(SendTo.NotOwner, Delivery = RpcDelivery.Unreliable)]
@@ -594,6 +664,11 @@ namespace SixArena.Multiplayer
             if (IsServer)
                 return;
 
+            PushRemoteSnapshot(serverTime, position, yaw, aimPitch, velocity, moveInput, stanceFlags, jumpTriggered);
+        }
+
+        private void PushRemoteSnapshot(float serverTime, Vector3 position, float yaw, float aimPitch, Vector3 velocity, Vector2 moveInput, byte stanceFlags, bool jumpTriggered)
+        {
             if (jumpTriggered)
                 remoteJumpQueued = true;
 
@@ -629,6 +704,79 @@ namespace SixArena.Multiplayer
                 cameraController.SetYaw(yaw);
         }
 
+        public void ServerRespawnAt(Vector3 position, float yaw, float armor = 0f)
+        {
+            if (!IsServer)
+                return;
+
+            Quaternion rot = Quaternion.Euler(0f, yaw, 0f);
+            transform.SetPositionAndRotation(position, rot);
+            hasServerPose = true;
+            lastServerSampleTime = GetServerNow();
+            lastServerAuthoritativePos = position;
+            NetPosition.Value = position;
+            NetYaw.Value = yaw;
+            RecordServerPoseSample(lastServerSampleTime, position, yaw);
+
+            if (health != null)
+            {
+                health.Respawn();
+                if (armor > 0f)
+                    health.ApplyArmor(armor);
+            }
+            if (weaponController != null)
+            {
+                weaponController.SetDeadState(false);
+                weaponController.InitializeAmmo();
+            }
+
+            ApplyRespawnClientRpc(position, yaw, armor);
+        }
+
+        [Rpc(SendTo.ClientsAndHost)]
+        private void ApplyRespawnClientRpc(Vector3 position, float yaw, float armor)
+        {
+            Quaternion rot = Quaternion.Euler(0f, yaw, 0f);
+            remoteSnapshots.Clear();
+            remoteClockInitialized = false;
+            remotePrevYaw = yaw;
+            ignoreReplicatedDeathUntilUnscaled = Time.unscaledTime + 1.25f;
+
+            if (IsOwner)
+            {
+                if (motor != null)
+                    motor.ResetMotion(position, rot);
+                else
+                    transform.SetPositionAndRotation(position, rot);
+
+                if (cameraController != null)
+                    cameraController.SetYaw(yaw);
+            }
+            else if (!IsServer)
+            {
+                transform.SetPositionAndRotation(position, rot);
+            }
+
+            if (!IsServer && health != null)
+                health.ApplyReplicatedState(health.MaximumHealth, armor, false, false);
+
+            if (!IsServer && weaponController != null)
+            {
+                weaponController.SetDeadState(false);
+                weaponController.InitializeAmmo();
+            }
+
+            if (animationDriver != null)
+                animationDriver.SetDead(false);
+            if (!IsOwner && weaponController != null)
+                weaponController.SetDeadState(false);
+
+            if (IsOwner && localDriver != null)
+                localDriver.SetUiOverlayOpen(false);
+
+            Physics.SyncTransforms();
+        }
+
         [Rpc(SendTo.Server)]
         private void SubmitSlotSwitchRpc(byte slotByte)
         {
@@ -637,17 +785,201 @@ namespace SixArena.Multiplayer
 
             NetActiveSlot.Value = slotByte;
             if (weaponController != null && Enum.IsDefined(typeof(WeaponSlot), slotByte))
-                weaponController.SelectSlot((WeaponSlot)slotByte);
+            {
+                WeaponSlot targetSlot = (WeaponSlot)slotByte;
+                if (weaponController.ActiveSlot != targetSlot)
+                    weaponController.SelectSlot(targetSlot, notifyNetwork: false);
+            }
             BroadcastSlotSwitchRpc(slotByte);
         }
 
         [Rpc(SendTo.Server)]
         private void SubmitReloadRpc()
         {
-            if (health != null && (health.IsDead || health.IsKnockedDown))
+            if (NetIsParachuting.Value || (health != null && (health.IsDead || health.IsKnockedDown)))
                 return;
 
             BroadcastReloadRpc();
+        }
+
+        [Rpc(SendTo.Server)]
+        private void SubmitMeleeAttackRpc(Vector3 eyeOrigin, Vector3 aimDirection, byte weaponIdByte, float clientShotServerTime, RpcParams rpcParams = default)
+        {
+            if (health != null && (health.IsDead || health.IsKnockedDown))
+                return;
+
+            if (Time.unscaledTime - lastServerFireTime < 0.35f)
+                return;
+            lastServerFireTime = Time.unscaledTime;
+
+            Vector3 expectedOrigin = transform.position + Vector3.up * 1.45f;
+            if (Vector3.Distance(eyeOrigin, expectedOrigin) > 3.5f)
+                eyeOrigin = expectedOrigin;
+
+            Vector3 dir = aimDirection.sqrMagnitude > 0.001f ? aimDirection.normalized : transform.forward;
+            WeaponId weaponId = (WeaponId)weaponIdByte;
+            WeaponStatsSO stats = ResolveServerWeaponStats(weaponId);
+            float reach = stats != null ? Mathf.Max(2.6f, stats.meleeRangeMeters) : 2.6f;
+            float baseDmg = stats != null ? Mathf.Max(70f, stats.baseDamage) : 70f;
+
+            float rewindTime = Mathf.Clamp(clientShotServerTime, GetServerNow() - GameConstants.MaxLagCompensationSeconds, GetServerNow());
+            List<(PlayerNetworkController player, Vector3 origPos, Quaternion origRot)> rewound = ApplyLagCompensationRewind(rewindTime);
+            var hitPlayers = new HashSet<CharacterHealth>();
+            CharacterHealth bestVictim = null;
+            PlayerNetworkController bestVictimNet = null;
+            HitZone bestZone = HitZone.Body;
+            Vector3 bestPoint = transform.position + dir * 1.2f + Vector3.up * 1.2f;
+            float bestDamage = 0f;
+
+            try
+            {
+                if (Physics.SphereCast(eyeOrigin, 0.28f, dir, out RaycastHit directHit, reach + 0.8f, serverHitMask, QueryTriggerInteraction.Ignore) &&
+                    directHit.transform != transform && !directHit.transform.IsChildOf(transform))
+                {
+                    HitboxZone hz = directHit.collider.GetComponent<HitboxZone>() ?? directHit.collider.GetComponentInParent<HitboxZone>();
+                    CharacterHealth vh = hz != null ? hz.OwnerHealth : directHit.collider.GetComponentInParent<CharacterHealth>();
+                    if (vh != null && vh != health && !vh.IsDead)
+                    {
+                        PlayerNetworkController vNet = vh.GetComponent<PlayerNetworkController>();
+                        bool friendly = MatchManager.Instance != null && MatchManager.Instance.IsTeamBasedMode && vNet != null && vNet.NetTeamId.Value == NetTeamId.Value;
+                        if (!friendly)
+                        {
+                            bestVictim = vh;
+                            bestVictimNet = vNet;
+                            bestZone = hz != null ? hz.Zone : HitZone.Body;
+                            bestPoint = directHit.point;
+                            bestDamage = baseDmg;
+                        }
+                    }
+                }
+
+                if (bestVictim == null)
+                {
+                    Vector3 flatFwd = new Vector3(dir.x, 0f, dir.z);
+                    flatFwd = flatFwd.sqrMagnitude > 0.001f ? flatFwd.normalized : transform.forward;
+                    Collider[] buf = new Collider[24];
+                    int count = Physics.OverlapSphereNonAlloc(transform.position + Vector3.up * 1.15f + flatFwd * 1.05f, 1.65f, buf, serverHitMask, QueryTriggerInteraction.Ignore);
+                    for (int i = 0; i < count; i++)
+                    {
+                        Collider c = buf[i];
+                        if (c == null || c.transform == transform || c.transform.IsChildOf(transform))
+                            continue;
+                        CharacterHealth vh = c.GetComponentInParent<CharacterHealth>();
+                        if (vh == null || vh == health || vh.IsDead || hitPlayers.Contains(vh))
+                            continue;
+                        hitPlayers.Add(vh);
+                        PlayerNetworkController vNet = vh.GetComponent<PlayerNetworkController>();
+                        bool friendly = MatchManager.Instance != null && MatchManager.Instance.IsTeamBasedMode && vNet != null && vNet.NetTeamId.Value == NetTeamId.Value;
+                        if (friendly)
+                            continue;
+
+                        bestVictim = vh;
+                        bestVictimNet = vNet;
+                        bestZone = HitZone.Body;
+                        bestPoint = c.bounds.center;
+                        bestDamage = baseDmg;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                RestoreLagCompensationRewind(rewound);
+            }
+
+            BroadcastMeleeVisualsRpc(transform.position + Vector3.up * 1.35f, dir);
+
+            if (bestVictim != null && bestDamage > 0f && bestVictim.ApplyDamage(bestDamage, 1.0f, OwnerClientId, transform.position, bestZone))
+            {
+                NetDamageDealt.Value += bestDamage;
+                bool killed = bestVictim.IsDead;
+                if (killed)
+                {
+                    ulong killCreditId = ResolveKillCreditClientId(bestVictim, OwnerClientId);
+                    AwardKillToClient(killCreditId);
+                    ulong victimId = bestVictimNet != null ? bestVictimNet.OwnerClientId : 0;
+                    ServerKillConfirmed?.Invoke(killCreditId, victimId, weaponId);
+                    ServerKillDetailedConfirmed?.Invoke(killCreditId, victimId, weaponId, bestZone == HitZone.Head);
+                }
+
+                NotifyHitMarkerRpc(bestPoint, (byte)bestZone, bestDamage, killed, RpcTarget.Single(rpcParams.Receive.SenderClientId, RpcTargetUse.Temp));
+                if (bestVictimNet != null && bestVictimNet.OwnerClientId != rpcParams.Receive.SenderClientId)
+                    NotifyVictimDamagedRpc(bestDamage, transform.position, (byte)bestZone, RpcTarget.Single(bestVictimNet.OwnerClientId, RpcTargetUse.Temp));
+            }
+        }
+
+        [Rpc(SendTo.NotOwner)]
+        private void BroadcastMeleeVisualsRpc(Vector3 slashOrigin, Vector3 slashDir)
+        {
+            if (animationDriver != null)
+                animationDriver.TriggerFire();
+            weaponController?.PlayMeleeSlashEffects(slashOrigin, slashDir);
+        }
+
+        [Rpc(SendTo.Server)]
+        private void SubmitGrenadeThrowRpc(Vector3 spawnPos, Vector3 launchVelocity, byte weaponIdByte, RpcParams rpcParams = default)
+        {
+            if (health != null && (health.IsDead || health.IsKnockedDown))
+                return;
+
+            if (Time.unscaledTime - lastServerFireTime < 0.45f)
+                return;
+            lastServerFireTime = Time.unscaledTime;
+
+            Vector3 expectedOrigin = transform.position + Vector3.up * 1.52f;
+            if (Vector3.Distance(spawnPos, expectedOrigin) > 2.6f)
+                spawnPos = expectedOrigin + transform.forward * 0.6f;
+
+            launchVelocity = Vector3.ClampMagnitude(launchVelocity, 26f);
+            WeaponStatsSO stats = ResolveServerWeaponStats((WeaponId)weaponIdByte);
+            float fuse = stats != null ? Mathf.Max(0.8f, stats.fuseSeconds) : 3.2f;
+            float radius = stats != null ? Mathf.Max(7.5f, stats.explosionRadiusMeters) : 7.5f;
+            float dmg = stats != null ? Mathf.Max(135f, stats.baseDamage) : 135f;
+
+            WeaponController.SpawnGrenadeProjectileInstance(spawnPos, launchVelocity, OwnerClientId, fuse, radius, dmg, authoritativeDamage: true, gameObject);
+            BroadcastGrenadeVisualsRpc(spawnPos, launchVelocity, fuse, radius);
+        }
+
+        [Rpc(SendTo.NotServer)]
+        private void BroadcastGrenadeVisualsRpc(Vector3 spawnPos, Vector3 launchVelocity, float fuse, float radius)
+        {
+            WeaponController.SpawnGrenadeProjectileInstance(spawnPos, launchVelocity, OwnerClientId, fuse, radius, 0f, authoritativeDamage: false, gameObject);
+        }
+
+        private void OnServerGrenadeVictimDamaged(ulong attackerId, CharacterHealth victimHealth, float damage, bool killed)
+        {
+            if (!IsServer || attackerId != OwnerClientId || victimHealth == null)
+                return;
+
+            PlayerNetworkController victimNet = victimHealth.GetComponent<PlayerNetworkController>();
+            bool isSelf = victimHealth == health;
+            bool isTeammate = !isSelf && MatchManager.Instance != null && MatchManager.Instance.IsTeamBasedMode
+                && victimNet != null && victimNet.NetTeamId.Value == NetTeamId.Value;
+
+            if (!isSelf && !isTeammate)
+            {
+                NetDamageDealt.Value += damage;
+                NotifyHitMarkerRpc(victimHealth.transform.position + Vector3.up * 1.1f, (byte)HitZone.Body, damage, killed,
+                    RpcTarget.Single(OwnerClientId, RpcTargetUse.Temp));
+            }
+
+            if (victimNet != null)
+            {
+                NotifyVictimDamagedRpc(damage, transform.position, (byte)HitZone.Body,
+                    RpcTarget.Single(victimNet.OwnerClientId, RpcTargetUse.Temp));
+            }
+
+            if (killed)
+            {
+                ulong victimId = victimNet != null ? victimNet.OwnerClientId : 0;
+                ulong killCreditId = ResolveKillCreditClientId(victimHealth, OwnerClientId);
+                if (!isSelf && !isTeammate)
+                {
+                    AwardKillToClient(killCreditId);
+                    ServerKillDetailedConfirmed?.Invoke(killCreditId, victimId, WeaponId.FragGrenade, false);
+                }
+                ServerKillConfirmed?.Invoke(killCreditId, victimId, WeaponId.FragGrenade);
+            }
         }
 
         [Rpc(SendTo.Server)]
@@ -659,7 +991,7 @@ namespace SixArena.Multiplayer
             float clientShotServerTime,
             RpcParams rpcParams = default)
         {
-            if (health != null && (health.IsDead || health.IsKnockedDown))
+            if (NetIsParachuting.Value || (health != null && (health.IsDead || health.IsKnockedDown)))
                 return;
             if (directions == null || directions.Length == 0 || directions.Length > 16)
                 return;
@@ -720,21 +1052,22 @@ namespace SixArena.Multiplayer
                         continue;
                     }
 
-                    HitZone zone = HitZone.Body;
-                    HitboxZone hitbox = bestHit.collider.GetComponent<HitboxZone>();
-                    if (hitbox != null)
-                        zone = hitbox.Zone;
-                    else if (bestHit.collider.CompareTag(GameConstants.TagHitboxHead))
-                        zone = HitZone.Head;
-                    else if (bestHit.collider.CompareTag(GameConstants.TagHitboxLimb))
-                        zone = HitZone.Limb;
+                    HitZone zone = HitboxZone.ResolveZone(bestHit.collider);
+                    HitboxZone hitbox = HitboxZone.Find(bestHit.collider);
 
                     CharacterHealth victimHealth = hitbox != null ? hitbox.OwnerHealth : bestHit.collider.GetComponentInParent<CharacterHealth>();
                     if (victimHealth != null && victimHealth != health && !victimHealth.IsDead)
                     {
+                        PlayerNetworkController victimNet = victimHealth.GetComponent<PlayerNetworkController>();
+                        if (MatchManager.Instance != null && MatchManager.Instance.IsTeamBasedMode &&
+                            victimNet != null && victimNet.NetTeamId.Value == NetTeamId.Value)
+                        {
+                            hitKinds[p] = 0;
+                            continue;
+                        }
+
                         hitKinds[p] = zone == HitZone.Head ? (byte)3 : (byte)2;
                         float dmg = stats != null ? stats.EvaluateDamage(bestHit.distance, zone) : 25f;
-                        PlayerNetworkController victimNet = victimHealth.GetComponent<PlayerNetworkController>();
                         ulong victimKey = victimNet != null ? victimNet.OwnerClientId : (ulong)victimHealth.GetInstanceID();
 
                         if (!pelletVictims.TryGetValue(victimKey, out VictimHitAccum accum))
@@ -787,9 +1120,11 @@ namespace SixArena.Multiplayer
                 bool killed = accum.Health.IsDead;
                 if (killed)
                 {
-                    NetKills.Value += 1;
+                    ulong killCreditId = ResolveKillCreditClientId(accum.Health, OwnerClientId);
+                    AwardKillToClient(killCreditId);
                     ulong victimId = accum.NetController != null ? accum.NetController.OwnerClientId : 0;
-                    ServerKillConfirmed?.Invoke(OwnerClientId, victimId, weaponId);
+                    ServerKillConfirmed?.Invoke(killCreditId, victimId, weaponId);
+                    ServerKillDetailedConfirmed?.Invoke(killCreditId, victimId, weaponId, accum.BestZone == HitZone.Head);
                 }
 
                 NotifyHitMarkerRpc(
@@ -918,6 +1253,7 @@ namespace SixArena.Multiplayer
             if (firstDir.sqrMagnitude < 0.001f)
                 firstDir = transform.forward;
 
+            weaponController?.NotifyRemoteShotAimHold(firstDir);
             CombatEffectsService.Instance.SpawnMuzzleBlast(muzzlePos, firstDir, weaponId);
             AudioClip shotClip = CombatEffectsService.GetGunshotClip(weaponId);
             if (shotClip != null && AudioManager.Instance != null)
@@ -956,7 +1292,7 @@ namespace SixArena.Multiplayer
             if (animationDriver != null)
                 animationDriver.TriggerWeaponSwitch();
             if (weaponController != null && Enum.IsDefined(typeof(WeaponSlot), slotByte))
-                weaponController.SelectSlot((WeaponSlot)slotByte);
+                weaponController.SelectSlot((WeaponSlot)slotByte, notifyNetwork: false);
         }
 
         [Rpc(SendTo.SpecifiedInParams)]
@@ -996,8 +1332,51 @@ namespace SixArena.Multiplayer
         }
 
         private void OnServerHealthChanged(float current, float max) => NetHealth.Value = current;
+
+        private ulong ResolveKillCreditClientId(CharacterHealth victimHealth, ulong finisherClientId)
+        {
+            if (victimHealth == null || MatchManager.Instance == null
+                || (MatchManager.Instance.CurrentMatchMode != MatchMode.BattleRoyaleDuo
+                    && MatchManager.Instance.CurrentMatchMode != MatchMode.BattleRoyaleSquad))
+                return finisherClientId;
+
+            ulong originalKnocker = victimHealth.LastKnockAttackerClientId;
+            if (originalKnocker == ulong.MaxValue || originalKnocker == finisherClientId)
+                return finisherClientId;
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null
+                || !manager.ConnectedClients.TryGetValue(originalKnocker, out NetworkClient knockerClient)
+                || knockerClient.PlayerObject == null
+                || !manager.ConnectedClients.TryGetValue(finisherClientId, out NetworkClient finisherClient)
+                || finisherClient.PlayerObject == null)
+                return finisherClientId;
+
+            PlayerNetworkController knocker = knockerClient.PlayerObject.GetComponent<PlayerNetworkController>();
+            PlayerNetworkController finisher = finisherClient.PlayerObject.GetComponent<PlayerNetworkController>();
+            return knocker != null && finisher != null && knocker.NetTeamId.Value == finisher.NetTeamId.Value
+                ? originalKnocker
+                : finisherClientId;
+        }
+
+        private void AwardKillToClient(ulong clientId)
+        {
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager != null && manager.ConnectedClients.TryGetValue(clientId, out NetworkClient client)
+                && client.PlayerObject != null
+                && client.PlayerObject.GetComponent<PlayerNetworkController>() is PlayerNetworkController creditedPlayer)
+                creditedPlayer.NetKills.Value += 1;
+            else if (clientId == OwnerClientId)
+                NetKills.Value += 1;
+        }
+
         private void OnServerArmorChanged(float current, float max) => NetArmor.Value = current;
-        private void OnServerKnockedDown() => NetIsKnockedDown.Value = true;
+        private void OnServerKnockedDown()
+        {
+            NetIsKnockedDown.Value = true;
+            if (health != null && health.LastAttackerClientId != ulong.MaxValue)
+                ServerKnockConfirmed?.Invoke(health.LastAttackerClientId, OwnerClientId);
+        }
         private void OnServerRevived() => NetIsKnockedDown.Value = false;
         private void OnServerDied()
         {
@@ -1016,19 +1395,29 @@ namespace SixArena.Multiplayer
         private void OnReplicatedHealthChanged(float prev, float next)
         {
             if (!IsServer && health != null)
-                health.ApplyReplicatedState(next, NetArmor.Value, NetIsKnockedDown.Value, NetIsDead.Value);
+            {
+                bool dead = Time.unscaledTime >= ignoreReplicatedDeathUntilUnscaled && NetIsDead.Value;
+                health.ApplyReplicatedState(next, NetArmor.Value, NetIsKnockedDown.Value, dead);
+            }
         }
 
         private void OnReplicatedArmorChanged(float prev, float next)
         {
             if (!IsServer && health != null)
-                health.ApplyReplicatedState(NetHealth.Value, next, NetIsKnockedDown.Value, NetIsDead.Value);
+            {
+                bool dead = Time.unscaledTime >= ignoreReplicatedDeathUntilUnscaled && NetIsDead.Value;
+                health.ApplyReplicatedState(NetHealth.Value, next, NetIsKnockedDown.Value, dead);
+            }
         }
 
         private void OnReplicatedDeathChanged(bool prev, bool next)
         {
+            if (Time.unscaledTime < ignoreReplicatedDeathUntilUnscaled && next)
+                return;
             if (!IsServer && health != null)
                 health.ApplyReplicatedState(NetHealth.Value, NetArmor.Value, NetIsKnockedDown.Value, next);
+            if (!IsOwner && weaponController != null)
+                weaponController.SetDeadState(next);
             if (animationDriver != null)
                 animationDriver.SetDead(next);
         }
@@ -1036,13 +1425,33 @@ namespace SixArena.Multiplayer
         private void OnReplicatedKnockdownChanged(bool prev, bool next)
         {
             if (!IsServer && health != null)
-                health.ApplyReplicatedState(NetHealth.Value, NetArmor.Value, next, NetIsDead.Value);
+            {
+                bool dead = Time.unscaledTime >= ignoreReplicatedDeathUntilUnscaled && NetIsDead.Value;
+                health.ApplyReplicatedState(NetHealth.Value, NetArmor.Value, next, dead);
+            }
+        }
+
+        private void OnParachutingChanged(bool previous, bool current)
+        {
+            if (motor != null && IsOwner)
+                motor.SetParachuteMode(current);
+            parachuteVisual?.SetDeployed(current);
+            if (!current)
+                parachuteLandingRequested = false;
+        }
+
+        [Rpc(SendTo.Server)]
+        private void ReportParachuteLandedRpc()
+        {
+            if (!IsServer || !NetIsParachuting.Value)
+                return;
+            NetIsParachuting.Value = false;
         }
 
         private void OnReplicatedWeaponSlotChanged(byte prev, byte next)
         {
             if (!IsOwner && weaponController != null && Enum.IsDefined(typeof(WeaponSlot), next))
-                weaponController.SelectSlot((WeaponSlot)next);
+                weaponController.SelectSlot((WeaponSlot)next, notifyNetwork: false);
         }
 
         private void OnReplicatedLoadoutChanged(byte prev, byte next) => ApplyReplicatedLoadout();
@@ -1061,7 +1470,7 @@ namespace SixArena.Multiplayer
 
             weaponController.ConfigureMatchLoadout(primary, secondary, notifyNetwork: false);
             if (!IsOwner && Enum.IsDefined(typeof(WeaponSlot), NetActiveSlot.Value))
-                weaponController.SelectSlot((WeaponSlot)NetActiveSlot.Value);
+                weaponController.SelectSlot((WeaponSlot)NetActiveSlot.Value, notifyNetwork: false);
             if (!IsOwner)
                 ApplyRemoteVisualLayer();
         }

@@ -37,6 +37,7 @@ namespace SixArena.Player
         private static readonly int HashIsSprinting = Animator.StringToHash("IsSprinting");
         private static readonly int HashIsCrouching = Animator.StringToHash("IsCrouching");
         private static readonly int HashIsProne = Animator.StringToHash("IsProne");
+        private static readonly int StateProne = Animator.StringToHash("Prone");
         private static readonly int HashIsSliding = Animator.StringToHash("IsSliding");
         private static readonly int HashIsAiming = Animator.StringToHash("IsAiming");
         private static readonly int HashIsVaulting = Animator.StringToHash("IsVaulting");
@@ -54,6 +55,11 @@ namespace SixArena.Player
         private static readonly int HashRevive = Animator.StringToHash("Revive");
         private static readonly int HashHeal = Animator.StringToHash("Heal");
         private static readonly int HashLootPickup = Animator.StringToHash("LootPickup");
+
+        private static readonly int StateLocomotion = Animator.StringToHash("Locomotion");
+        private static readonly int StateIdle = Animator.StringToHash("Idle");
+        private static readonly int StateDeath = Animator.StringToHash("Death");
+        private static readonly int StateEmpty = Animator.StringToHash("Empty");
 
         private readonly HashSet<int> availableParameters = new HashSet<int>();
         private readonly RaycastHit[] footIkHits = new RaycastHit[8];
@@ -75,6 +81,7 @@ namespace SixArena.Player
         private bool weaponReady;
         private bool isDead;
         private bool isProne;
+        private bool wasProne;
         private bool isSliding;
         private bool isVaulting;
         private bool isClimbing;
@@ -115,6 +122,7 @@ namespace SixArena.Player
 
             isGrounded = motor.IsGrounded;
             isProne = motor.IsProne;
+            ApplyPronePoseOnEntry();
             isSliding = motor.IsSliding;
             isVaulting = motor.IsVaulting;
             isClimbing = motor.IsClimbing;
@@ -145,6 +153,7 @@ namespace SixArena.Player
 
             UpdateUpperBodyLayer(command, deltaTime);
             UpdateFallbackCrossfade(command, motor);
+            EnsureNotStuckInDeathState();
 
             animator.speed = isDead || isVaulting || isClimbing
                 ? 1f
@@ -179,6 +188,7 @@ namespace SixArena.Player
 
             isGrounded = grounded;
             isProne = proneState;
+            ApplyPronePoseOnEntry();
             isSliding = sliding;
             isVaulting = vaulting;
             isClimbing = climbing;
@@ -221,6 +231,7 @@ namespace SixArena.Player
                 CrouchHeld = crouched
             };
             UpdateUpperBodyLayer(remoteCmd, deltaTime);
+            EnsureNotStuckInDeathState();
 
             animator.speed = isDead || isVaulting || isClimbing
                 ? 1f
@@ -302,12 +313,71 @@ namespace SixArena.Player
                 rightFootIkWeight = 0f;
                 if (animator != null && animator.layerCount > 1)
                     animator.SetLayerWeight(1, 0f);
+                if (animator != null && animator.HasState(0, StateDeath))
+                {
+                    animator.CrossFadeInFixedTime(StateDeath, 0.08f, 0);
+                    currentFallbackState = "Death";
+                }
             }
-            if (animator != null && dead && animator.HasState(0, Animator.StringToHash("Death")))
+            else
             {
-                animator.CrossFadeInFixedTime("Death", 0.08f, 0);
-                currentFallbackState = "Death";
+                smoothedSpeed = 0f;
+                smoothedMove = Vector2.zero;
+                smoothedTurn = 0f;
+                upperBodyWeight = 0f;
+                leftHandIkWeight = 0f;
+                rightHandIkWeight = 0f;
+                lookIkWeight = 0f;
+                ResetTriggerIfExists(HashFire);
+                ResetTriggerIfExists(HashHitReact);
+                ResetTriggerIfExists(HashJump);
+                ResetTriggerIfExists(HashReload);
+                ResetTriggerIfExists(HashMelee);
+                ResetTriggerIfExists(HashGrenade);
+                currentFallbackState = "Idle";
+                ForceExitDeathState(immediateUpdate: true);
             }
+        }
+
+        private void ApplyPronePoseOnEntry()
+        {
+            if (isProne && !wasProne && !isDead && animator != null && animator.HasState(0, StateProne))
+                animator.CrossFadeInFixedTime(StateProne, 0.12f, 0);
+
+            wasProne = isProne;
+        }
+
+        private void EnsureNotStuckInDeathState()
+        {
+            if (isDead || animator == null || animator.runtimeAnimatorController == null)
+                return;
+
+            AnimatorStateInfo st = animator.GetCurrentAnimatorStateInfo(0);
+            if (st.shortNameHash == StateDeath && !animator.IsInTransition(0))
+                ForceExitDeathState(immediateUpdate: false);
+        }
+
+        private void ForceExitDeathState(bool immediateUpdate)
+        {
+            if (animator == null || animator.runtimeAnimatorController == null)
+                return;
+
+            if (animator.HasState(0, StateLocomotion))
+                animator.Play(StateLocomotion, 0, 0f);
+            else if (animator.HasState(0, StateIdle))
+                animator.Play(StateIdle, 0, 0f);
+
+            if (animator.layerCount > 1 && animator.HasState(1, StateEmpty))
+                animator.Play(StateEmpty, 1, 0f);
+
+            if (immediateUpdate && animator.isActiveAndEnabled)
+                animator.Update(0f);
+        }
+
+        private void ResetTriggerIfExists(int hash)
+        {
+            if (animator != null && availableParameters.Contains(hash))
+                animator.ResetTrigger(hash);
         }
 
         private void UpdateUpperBodyLayer(CharacterCommand command, float deltaTime)

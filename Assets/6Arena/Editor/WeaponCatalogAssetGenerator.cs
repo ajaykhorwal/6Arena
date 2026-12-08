@@ -152,7 +152,7 @@ namespace SixArena.Editor
                 w.defaultFireMode = FireMode.SemiAuto;
                 w.supportsFireModeToggle = false;
                 w.roundsPerMinute = 110f;
-                w.baseDamage = 55f;
+                w.baseDamage = 105f;
                 w.meleeRangeMeters = 2.2f;
                 w.meleeArcDegrees = 65f;
                 w.magazineCapacity = 1;

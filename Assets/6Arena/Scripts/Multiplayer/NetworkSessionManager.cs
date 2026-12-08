@@ -20,6 +20,7 @@ namespace SixArena.Multiplayer
         public byte characterIndex;
         public WeaponId primaryWeaponId = WeaponId.AssaultRifle;
         public WeaponId secondaryWeaponId = WeaponId.SMG;
+        public byte teamId;
         public bool isConnected;
     }
 
@@ -34,7 +35,7 @@ namespace SixArena.Multiplayer
         [SerializeField] private NetworkManager networkManager;
         [SerializeField] private UnityTransport transport;
         [SerializeField] private GameObject[] characterNetworkPrefabs;
-        [SerializeField] private int maxConnectedPlayers = GameConstants.MaxPlayers;
+        [SerializeField] private int maxConnectedPlayers = GameConstants.ClassicRoomPlayers;
         [SerializeField] private bool useWebSockets = true;
 
         private readonly Dictionary<ulong, ConnectedPlayerSession> activeSessions = new Dictionary<ulong, ConnectedPlayerSession>();
@@ -57,6 +58,8 @@ namespace SixArena.Multiplayer
         public string CurrentServerAddress => currentTargetAddress;
         public ushort CurrentPort => currentPort;
         public int MaxConnectedPlayers => maxConnectedPlayers;
+        public MatchMode ActiveMatchMode { get; set; } = MatchMode.BattleRoyale;
+        public int ActiveRoomCapacity { get; set; } = GameConstants.ClassicRoomPlayers;
 
         public event Action<ConnectedPlayerSession> PlayerJoined;
         public event Action<ulong> PlayerLeft;
@@ -67,6 +70,7 @@ namespace SixArena.Multiplayer
         {
             if (Instance != null && Instance != this)
             {
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -121,7 +125,10 @@ namespace SixArena.Multiplayer
 
         public void ConfigureMaxPlayers(int maxPlayers)
         {
-            maxConnectedPlayers = Mathf.Clamp(maxPlayers, 2, GameConstants.MaxPlayers);
+            maxConnectedPlayers = maxPlayers >= GameConstants.MaxPlayers
+                ? GameConstants.MaxPlayers
+                : GameConstants.ClassicRoomPlayers;
+            ActiveRoomCapacity = maxConnectedPlayers;
         }
 
         public bool StartHostSession(string bindAddress, ushort port, string playerName, byte characterIndex, string playerGuid = null)
@@ -137,7 +144,32 @@ namespace SixArena.Multiplayer
             bool ok = networkManager.StartHost();
             if (!ok)
                 ConnectionFailed?.Invoke($"Failed to start WebSocket Host on port {currentPort}.");
+            else
+                RegisterLocalHostSession(playerName, characterIndex, playerGuid ?? localPersistentGuid);
             return ok;
+        }
+
+        private void RegisterLocalHostSession(string playerName, byte characterIndex, string playerGuid)
+        {
+            if (networkManager == null || !networkManager.IsHost)
+                return;
+
+            string guid = string.IsNullOrWhiteSpace(playerGuid) ? localPersistentGuid : playerGuid;
+            PlayerUserSettings settings = PlayerProfileService.Settings;
+            var session = new ConnectedPlayerSession
+            {
+                clientId = networkManager.LocalClientId,
+                playerGuid = guid,
+                playerName = string.IsNullOrWhiteSpace(playerName) ? "Operator" : playerName.Trim(),
+                characterIndex = characterIndex,
+                primaryWeaponId = settings.selectedPrimaryWeaponId,
+                secondaryWeaponId = settings.selectedSecondaryWeaponId,
+                teamId = 0,
+                isConnected = true
+            };
+
+            activeSessions[session.clientId] = session;
+            sessionsByGuid[guid] = session;
         }
 
         public bool StartDedicatedServerSession(string bindAddress, ushort port)
@@ -183,7 +215,7 @@ namespace SixArena.Multiplayer
         public void ShutdownSession()
         {
             isConnecting = false;
-            if (networkManager != null && networkManager.IsListening)
+            if (networkManager != null && networkManager.IsListening && !networkManager.ShutdownInProgress)
                 networkManager.Shutdown();
 
             activeSessions.Clear();
@@ -349,11 +381,12 @@ namespace SixArena.Multiplayer
             currentPort = targetPort;
 
             transport.UseWebSockets = useWebSockets;
-            transport.HeartbeatTimeoutMS = 1000;
-            transport.ConnectTimeoutMS = 1500;
+            transport.HeartbeatTimeoutMS = 4000;
+            transport.ConnectTimeoutMS = 3000;
             transport.MaxConnectAttempts = 10;
-            transport.DisconnectTimeoutMS = Mathf.RoundToInt(GameConstants.DisconnectTimeoutSeconds * 1000f);
-            transport.MaxPacketQueueSize = 512;
+            transport.DisconnectTimeoutMS = Mathf.RoundToInt(Mathf.Max(20f, GameConstants.DisconnectTimeoutSeconds) * 1000f);
+            transport.MaxPacketQueueSize = 4096;
+            transport.MaxPayloadSize = 16384;
 
             if (isServer)
                 transport.SetConnectionData(forceOverrideCommandLineArgs: true, ipv4Address: "0.0.0.0", port: targetPort, listenAddress: "0.0.0.0");
@@ -367,7 +400,7 @@ namespace SixArena.Multiplayer
 
             networkManager.NetworkConfig.ConnectionApproval = true;
             networkManager.NetworkConfig.TickRate = GameConstants.ServerSimulationTickRate;
-            networkManager.NetworkConfig.ClientConnectionBufferTimeout = 10;
+            networkManager.NetworkConfig.ClientConnectionBufferTimeout = 15;
             return true;
         }
 
@@ -384,15 +417,18 @@ namespace SixArena.Multiplayer
 
         private void HandleConnectionApproval(NetworkManager.ConnectionApprovalRequest request, NetworkManager.ConnectionApprovalResponse response)
         {
-            if (activeSessions.Count >= maxConnectedPlayers)
+            int connectedPlayers = networkManager != null ? networkManager.ConnectedClientsList.Count : 0;
+            int currentPlayerCount = Mathf.Max(activeSessions.Count, connectedPlayers);
+            if (currentPlayerCount >= maxConnectedPlayers)
             {
                 response.Approved = false;
-                response.Reason = $"Room is full ({activeSessions.Count}/{maxConnectedPlayers} players).";
+                response.Reason = $"Room is full ({currentPlayerCount}/{maxConnectedPlayers} players).";
                 return;
             }
 
             if (GameManager.Instance != null && GameManager.Instance.CurrentPhase == MatchPhase.InProgress &&
-                UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == GameConstants.SceneBattlefield)
+                (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == GameConstants.SceneBattlefield ||
+                 UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == GameConstants.SceneBRIsland))
             {
                 response.Approved = false;
                 response.Reason = "Match is already in progress on Battlefield.";
@@ -434,6 +470,15 @@ namespace SixArena.Multiplayer
 
             if (sessionsByGuid.TryGetValue(guid, out ConnectedPlayerSession existing))
             {
+                if (existing.isConnected && existing.clientId != request.ClientNetworkId)
+                {
+                    response.Approved = false;
+                    response.Reason = "This player is already connected to the room.";
+                    return;
+                }
+
+                if (existing.clientId != request.ClientNetworkId)
+                    activeSessions.Remove(existing.clientId);
                 existing.clientId = request.ClientNetworkId;
                 existing.characterIndex = charIdx;
                 existing.primaryWeaponId = primaryWeapon;

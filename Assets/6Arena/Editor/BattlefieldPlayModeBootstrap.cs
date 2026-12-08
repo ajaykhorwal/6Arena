@@ -15,7 +15,7 @@ namespace SixArena.Editor
         private const string BattlefieldScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
         private const string RealisticPrefabRoot = "Assets/6Arena/Prefabs/Characters/Realistic";
         private const string DefaultRealisticId = "SciFiSoldier";
-        private const string FallbackPlayerPrefabPath = "Assets/6Arena/Prefabs/Characters/TacticalSoldier.prefab";
+        private const string FallbackPlayerPrefabPath = "Assets/6Arena/Prefabs/Characters/Realistic/SciFiSoldier.prefab";
         private const string SpawnPointName = "Spawn_SW_OpenValley";
         private const string PreviewCameraName = "BattlefieldPreviewCamera";
 
@@ -42,10 +42,10 @@ namespace SixArena.Editor
             if (SceneManager.GetActiveScene().path != BattlefieldScenePath)
                 return;
 
+            DisablePreviewCamera();
+
             if (Unity.Netcode.NetworkManager.Singleton != null && Unity.Netcode.NetworkManager.Singleton.IsListening)
                 return;
-
-            DisablePreviewCamera();
 
             foreach (CharacterOwnership ownership in Object.FindObjectsByType<CharacterOwnership>(FindObjectsSortMode.None))
             {

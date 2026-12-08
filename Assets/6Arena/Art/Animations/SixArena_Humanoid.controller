@@ -607,7 +607,7 @@ BlendTree:
   m_Name: Prone1D
   m_Childs:
   - serializedVersion: 2
-    m_Motion: {fileID: 7400000, guid: 551bc4d78258d52488791e00405bc7f3, type: 2}
+    m_Motion: {fileID: 7400000, guid: a85ec2b44cf03c342b0a57b376f76382, type: 2}
     m_Threshold: 0
     m_Position: {x: 0, y: 0}
     m_TimeScale: 1
@@ -615,7 +615,7 @@ BlendTree:
     m_DirectBlendParameter: Blend
     m_Mirror: 0
   - serializedVersion: 2
-    m_Motion: {fileID: 7400000, guid: 551bc4d78258d52488791e00405bc7f3, type: 2}
+    m_Motion: {fileID: 7400000, guid: a85ec2b44cf03c342b0a57b376f76382, type: 2}
     m_Threshold: 0.2
     m_Position: {x: 0, y: 0}
     m_TimeScale: 1

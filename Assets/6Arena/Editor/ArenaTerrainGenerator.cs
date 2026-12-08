@@ -620,8 +620,8 @@ namespace SixArena.Editor
             terrain.drawTreesAndFoliage = true;
             terrain.heightmapPixelError = 3f;
             terrain.basemapDistance = 1000f;
-            terrain.detailObjectDistance = 180f;
-            terrain.detailObjectDensity = 0.85f;
+            terrain.detailObjectDistance = 110f;
+            terrain.detailObjectDensity = 0.45f;
             terrain.shadowCastingMode = ShadowCastingMode.TwoSided;
 
             int envLayer = LayerMask.NameToLayer("Environment");
@@ -1400,6 +1400,7 @@ namespace SixArena.Editor
             camGO.transform.SetParent(generatedRoot, false);
             var cam = camGO.AddComponent<Camera>();
             cam.tag = "MainCamera";
+            cam.enabled = false;
 
             // Elevated 3/4 SW coastal vantage framing the beach, ocean perimeter, SW tower, central containers, both houses, NE tower & outer ridges
             Vector3 lookTarget = new Vector3(IslandCenterX, 10.5f, IslandCenterZ + 2f);

@@ -6,10 +6,13 @@ namespace SixArena.Player
     [DisallowMultipleComponent]
     public sealed class CharacterHealth : MonoBehaviour
     {
-        [SerializeField, Min(1f)] private float maximumHealth = 100f;
+        [SerializeField, Min(1f)] private float maximumHealth = 200f;
         [SerializeField, Min(0f)] private float maximumArmor = 100f;
         [SerializeField] private bool startAtMaximumHealth = true;
         [SerializeField] private bool supportsKnockdown = false;
+        [SerializeField, Range(10f, 15f)] private float knockdownBleedoutDuration = 12f;
+        private float knockdownBleedoutRemaining;
+        private float nextBleedoutHealthUpdate;
 
         [Header("Passive Healing (Out of Combat)")]
         [SerializeField] private bool enableAutoRegen = true;
@@ -23,6 +26,7 @@ namespace SixArena.Player
         public bool IsKnockedDown { get; private set; }
         public bool IsDead { get; private set; }
         public ulong LastAttackerClientId { get; private set; }
+        public ulong LastKnockAttackerClientId { get; private set; } = ulong.MaxValue;
         public float AutoRegenDelaySeconds => autoRegenDelaySeconds;
         public float AutoRegenRatePerSecond => autoRegenRatePerSecond;
         public float TimeSinceLastDamage { get; private set; }
@@ -54,6 +58,32 @@ namespace SixArena.Player
         {
             if (!Application.isPlaying)
                 return;
+
+            if (IsKnockedDown && !IsDead)
+            {
+                Unity.Netcode.NetworkObject downedNetObj = GetComponent<Unity.Netcode.NetworkObject>();
+                if (downedNetObj == null || !downedNetObj.IsSpawned || Unity.Netcode.NetworkManager.Singleton == null || Unity.Netcode.NetworkManager.Singleton.IsServer)
+                {
+                    knockdownBleedoutRemaining -= Time.deltaTime;
+                    float bleedoutHealth = maximumHealth * 0.5f * Mathf.Clamp01(knockdownBleedoutRemaining / Mathf.Max(1f, knockdownBleedoutDuration));
+                    if (Mathf.Abs(CurrentHealth - bleedoutHealth) >= 0.1f && Time.time >= nextBleedoutHealthUpdate)
+                    {
+                        CurrentHealth = bleedoutHealth;
+                        HealthChanged?.Invoke(CurrentHealth, maximumHealth);
+                        nextBleedoutHealthUpdate = Time.time + 0.25f;
+                    }
+                    if (knockdownBleedoutRemaining <= 0f)
+                    {
+                        CurrentHealth = 0f;
+                        HealthChanged?.Invoke(CurrentHealth, maximumHealth);
+                        IsKnockedDown = false;
+                        IsDead = true;
+                        IsAutoHealing = false;
+                        Died?.Invoke();
+                    }
+                }
+                return;
+            }
 
             TimeSinceLastDamage += Time.deltaTime;
 
@@ -153,6 +183,9 @@ namespace SixArena.Player
                 if (supportsKnockdown && !IsKnockedDown)
                 {
                     IsKnockedDown = true;
+                    LastKnockAttackerClientId = attackerClientId;
+                    knockdownBleedoutRemaining = Mathf.Max(1f, knockdownBleedoutDuration);
+                    nextBleedoutHealthUpdate = 0f;
                     CurrentHealth = maximumHealth * 0.5f;
                     HealthChanged?.Invoke(CurrentHealth, maximumHealth);
                     KnockedDown?.Invoke();
@@ -211,9 +244,26 @@ namespace SixArena.Player
                 return false;
 
             IsKnockedDown = false;
+            LastKnockAttackerClientId = ulong.MaxValue;
+            knockdownBleedoutRemaining = 0f;
             CurrentHealth = Mathf.Max(25f, maximumHealth * 0.35f);
             HealthChanged?.Invoke(CurrentHealth, maximumHealth);
             Revived?.Invoke();
+            return true;
+        }
+
+        public bool FinishKnockdown()
+        {
+            if (!IsKnockedDown || IsDead)
+                return false;
+
+            IsKnockedDown = false;
+            IsDead = true;
+            knockdownBleedoutRemaining = 0f;
+            CurrentHealth = 0f;
+            IsAutoHealing = false;
+            HealthChanged?.Invoke(CurrentHealth, maximumHealth);
+            Died?.Invoke();
             return true;
         }
 
@@ -222,6 +272,8 @@ namespace SixArena.Player
             CurrentHealth = maximumHealth;
             CurrentArmor = 0f;
             IsKnockedDown = false;
+            LastKnockAttackerClientId = ulong.MaxValue;
+            knockdownBleedoutRemaining = 0f;
             IsDead = false;
             IsAutoHealing = false;
             TimeSinceLastDamage = autoRegenDelaySeconds;

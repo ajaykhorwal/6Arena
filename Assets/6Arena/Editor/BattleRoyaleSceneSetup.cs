@@ -28,14 +28,13 @@ namespace SixArena.Editor
     [InitializeOnLoad]
     public static class BattleRoyaleSceneSetup
     {
-        private const string AutoMenuSessionKey = "SixArena_MainMenu_Auto_v9";
-        private const string AutoMenuDonePrefKey = "SixArena_MainMenu_Done_v9";
+        private const string AutoMenuSessionKey = "SixArena_MainMenu_Auto_v10";
+        private const string AutoMenuDonePrefKey = "SixArena_MainMenu_Done_v10";
         private const string UiArtFolder = "Assets/6Arena/Art/UI";
         private const string LogoSpritePath = UiArtFolder + "/SixArena_Logo.png";
         private const string BackdropTexturePath = UiArtFolder + "/Lobby_SkyBackdrop.png";
         private const string MainMenuScenePath = "Assets/6Arena/Scenes/MainMenu/MainMenu.unity";
         private const string BattlefieldScenePath = "Assets/6Arena/Scenes/Battlefield/Battlefield.unity";
-        private const string CharacterTestScenePath = "Assets/6Arena/Scenes/Training/CharacterTest.unity";
         private const string RealisticPrefabsRoot = "Assets/6Arena/Prefabs/Characters/Realistic";
         private const string LootFolder = "Assets/6Arena/Settings/Loot";
         private const string GameplayPrefabsFolder = "Assets/6Arena/Prefabs/Gameplay";
@@ -332,22 +331,24 @@ namespace SixArena.Editor
                 var connData = utp.ConnectionData;
                 connData.WebSocketPath = GameConstants.WebSocketPath;
                 utp.ConnectionData = connData;
-                utp.HeartbeatTimeoutMS = 1000;
-                utp.ConnectTimeoutMS = 1500;
+                utp.HeartbeatTimeoutMS = 4000;
+                utp.ConnectTimeoutMS = 3000;
                 utp.MaxConnectAttempts = 10;
-                utp.DisconnectTimeoutMS = Mathf.RoundToInt(GameConstants.DisconnectTimeoutSeconds * 1000f);
-                utp.MaxPacketQueueSize = 512;
+                utp.DisconnectTimeoutMS = 20000;
+                utp.MaxPacketQueueSize = 4096;
+                utp.MaxPayloadSize = 16384;
 
                 nm.NetworkConfig.NetworkTransport = utp;
                 nm.NetworkConfig.EnableSceneManagement = true;
                 nm.NetworkConfig.TickRate = GameConstants.ServerSimulationTickRate;
-                nm.NetworkConfig.ClientConnectionBufferTimeout = 10;
+                nm.NetworkConfig.ClientConnectionBufferTimeout = 15;
 
                 RegisterNetworkPrefabs(nm, charPrefabs, lootPickup != null ? lootPickup.gameObject : null, matchSystemsPrefab != null ? matchSystemsPrefab.gameObject : null);
 
                 NetworkSessionManager sessionMgr = coreRoot.AddComponent<NetworkSessionManager>();
                 GameManager gameMgr = coreRoot.AddComponent<GameManager>();
                 WeaponManager weaponMgr = coreRoot.AddComponent<WeaponManager>();
+                coreRoot.AddComponent<LobbyMusicPlayer>();
                 coreRoot.AddComponent<AudioManager>();
                 coreRoot.AddComponent<ObjectPoolService>();
 
@@ -454,13 +455,14 @@ namespace SixArena.Editor
             CreateAccentStripe(charTopBar.transform, new Vector2(0f, 0f), new Vector2(1f, 0.045f), new Color(0.11f, 0.83f, 1f, 0.95f));
             CreateTopLeftLogoBadge(charTopBar.transform, font, logoSprite, new Vector2(0.012f, 0.06f), new Vector2(0.16f, 0.94f));
 
-            Text selectedLabel = CreateAnchoredLabel(charTopBar.transform, font, "VECTOR  •  EXO ASSAULTER   [1 / 9]", new Vector2(0.18f, 0.45f), new Vector2(0.77f, 0.94f), 29, TextAnchor.MiddleCenter);
+            Text selectedLabel = CreateAnchoredLabel(charTopBar.transform, font, "VECTOR  •  EXO ASSAULTER   [1 / 9]", new Vector2(0.18f, 0.45f), new Vector2(0.685f, 0.94f), 28, TextAnchor.MiddleCenter);
             selectedLabel.color = new Color(0.32f, 0.90f, 1f);
-            Text roleLabel = CreateAnchoredLabel(charTopBar.transform, font, "Armored exo-trooper built for sustained suppression under fire.", new Vector2(0.18f, 0.06f), new Vector2(0.77f, 0.44f), 17, TextAnchor.MiddleCenter);
+            Text roleLabel = CreateAnchoredLabel(charTopBar.transform, font, "Armored exo-trooper built for sustained suppression under fire.", new Vector2(0.18f, 0.06f), new Vector2(0.685f, 0.44f), 16, TextAnchor.MiddleCenter);
             roleLabel.color = new Color(0.82f, 0.88f, 0.98f);
 
-            CreateAnchoredButton(charTopBar.transform, font, "PROFILE", new Vector2(0.79f, 0.20f), new Vector2(0.88f, 0.80f), menu.OnProfileClicked, new Color(0.08f, 0.12f, 0.24f, 0.96f), 17, new Color(0.18f, 0.78f, 1f, 0.78f));
-            CreateAnchoredButton(charTopBar.transform, font, "HISTORY", new Vector2(0.89f, 0.20f), new Vector2(0.98f, 0.80f), menu.OnMatchHistoryClicked, new Color(0.08f, 0.12f, 0.24f, 0.96f), 17, new Color(0.60f, 0.26f, 1f, 0.78f));
+            CreateAnchoredButton(charTopBar.transform, font, "PROFILE", new Vector2(0.70f, 0.20f), new Vector2(0.79f, 0.80f), menu.OnProfileClicked, new Color(0.08f, 0.12f, 0.24f, 0.96f), 16, new Color(0.18f, 0.78f, 1f, 0.78f));
+            CreateAnchoredButton(charTopBar.transform, font, "SETTINGS", new Vector2(0.80f, 0.20f), new Vector2(0.89f, 0.80f), menu.OnSettingsClicked, new Color(0.08f, 0.20f, 0.34f, 0.96f), 16, new Color(0.24f, 0.92f, 0.84f, 0.82f));
+            CreateAnchoredButton(charTopBar.transform, font, "HISTORY", new Vector2(0.90f, 0.20f), new Vector2(0.985f, 0.80f), menu.OnMatchHistoryClicked, new Color(0.08f, 0.12f, 0.24f, 0.96f), 16, new Color(0.60f, 0.26f, 1f, 0.78f));
 
             // Big Left / Right Next-Prev Arrows around center 3D character
             CreateAnchoredButton(charPanel.transform, font, "<  PREV", new Vector2(0.03f, 0.44f), new Vector2(0.12f, 0.56f), menu.OnPrevCharacterClicked, new Color(0.055f, 0.08f, 0.175f, 0.92f), 22, new Color(0.60f, 0.25f, 1f, 0.88f));
@@ -528,44 +530,49 @@ namespace SixArena.Editor
             AddBorderOutline(lobbyCard, new Color(0.11f, 0.83f, 1f, 0.85f));
             CreateAccentStripe(lobbyCard.transform, new Vector2(0f, 0.985f), new Vector2(1f, 1f), new Color(0.62f, 0.24f, 1f, 0.95f));
 
-            Text lobbyHeader = CreateAnchoredLabel(lobbyCard.transform, font, "6-PLAYER LAN MATCH LOBBY  •  WEBSOCKET 60Hz", new Vector2(0.03f, 0.91f), new Vector2(0.97f, 0.98f), 24, TextAnchor.MiddleCenter);
+            Text lobbyHeader = CreateAnchoredLabel(lobbyCard.transform, font, "CUSTOM ROOM  •  6-PLAYER CLASSIC / 12-PLAYER BR ISLAND", new Vector2(0.03f, 0.92f), new Vector2(0.97f, 0.98f), 23, TextAnchor.MiddleCenter);
             lobbyHeader.color = new Color(0.28f, 0.90f, 1f);
-            Text lobbyLoadoutBanner = CreateAnchoredLabel(lobbyCard.transform, font, "ACTIVE SETUP  ->  VECTOR  |  [1] AKM + [2] UMP45", new Vector2(0.03f, 0.855f), new Vector2(0.97f, 0.91f), 17, TextAnchor.MiddleCenter);
+            Text lobbyLoadoutBanner = CreateAnchoredLabel(lobbyCard.transform, font, "ACTIVE SETUP  ->  VECTOR  |  [1] AKM + [2] UMP45", new Vector2(0.03f, 0.87f), new Vector2(0.97f, 0.92f), 16, TextAnchor.MiddleCenter);
             lobbyLoadoutBanner.color = new Color(0.76f, 0.68f, 1f);
-            Text lanInfoBanner = CreateAnchoredLabel(lobbyCard.transform, font, "THIS PC LAN IP: 127.0.0.1:7777  |  WEBSOCKET 60Hz READY", new Vector2(0.03f, 0.805f), new Vector2(0.97f, 0.855f), 15, TextAnchor.MiddleCenter);
+            Text lanInfoBanner = CreateAnchoredLabel(lobbyCard.transform, font, "THIS PC LAN IP: 127.0.0.1:7777  |  WEBSOCKET 60Hz READY", new Vector2(0.03f, 0.825f), new Vector2(0.97f, 0.87f), 15, TextAnchor.MiddleCenter);
             lanInfoBanner.color = new Color(0.45f, 0.96f, 0.72f);
 
-            GameObject rosterBox = CreateAnchoredBox(lobbyCard.transform, "RosterBox", new Vector2(0.03f, 0.48f), new Vector2(0.97f, 0.80f), new Color(0.052f, 0.072f, 0.152f, 0.96f));
+            GameObject rosterBox = CreateAnchoredBox(lobbyCard.transform, "RosterBox", new Vector2(0.03f, 0.525f), new Vector2(0.97f, 0.82f), new Color(0.052f, 0.072f, 0.152f, 0.96f));
             AddBorderOutline(rosterBox, new Color(0.38f, 0.30f, 0.85f, 0.72f));
-            Text lobbyPlayers = CreateAnchoredLabel(rosterBox.transform, font, "1. Host / Join by IP or Dropdown...", new Vector2(0.03f, 0.04f), new Vector2(0.97f, 0.96f), 17, TextAnchor.MiddleLeft);
+            Text lobbyPlayers = CreateAnchoredLabel(rosterBox.transform, font, "1. Host / Join by IP or Dropdown...", new Vector2(0.03f, 0.04f), new Vector2(0.97f, 0.96f), 16, TextAnchor.MiddleLeft);
 
-            Dropdown hostedGamesDropdown = CreateAnchoredDropdown(lobbyCard.transform, font, "No hosted games found on LAN (Click REFRESH or HOST 6P)", new Vector2(0.03f, 0.398f), new Vector2(0.65f, 0.468f));
-            Button joinSelectedBtn = CreateAnchoredButton(lobbyCard.transform, font, "JOIN HOST", new Vector2(0.66f, 0.398f), new Vector2(0.825f, 0.468f), menu.OnJoinSelectedHostClicked, new Color(0.07f, 0.44f, 0.34f, 0.98f), 14, new Color(0.32f, 0.96f, 0.64f, 0.90f));
-            Button refreshHostsBtn = CreateAnchoredButton(lobbyCard.transform, font, "REFRESH", new Vector2(0.835f, 0.398f), new Vector2(0.97f, 0.468f), menu.OnRefreshHostsClicked, new Color(0.09f, 0.14f, 0.28f, 0.96f), 14, new Color(0.24f, 0.78f, 0.98f, 0.78f));
+            Dropdown hostedGamesDropdown = CreateAnchoredDropdown(lobbyCard.transform, font, "No hosted games found on LAN (Click REFRESH or HOST ROOM)", new Vector2(0.03f, 0.445f), new Vector2(0.65f, 0.51f));
+            Button joinSelectedBtn = CreateAnchoredButton(lobbyCard.transform, font, "JOIN HOST", new Vector2(0.66f, 0.445f), new Vector2(0.825f, 0.51f), menu.OnJoinSelectedHostClicked, new Color(0.07f, 0.44f, 0.34f, 0.98f), 14, new Color(0.32f, 0.96f, 0.64f, 0.90f));
+            Button refreshHostsBtn = CreateAnchoredButton(lobbyCard.transform, font, "REFRESH", new Vector2(0.835f, 0.445f), new Vector2(0.97f, 0.51f), menu.OnRefreshHostsClicked, new Color(0.09f, 0.14f, 0.28f, 0.96f), 14, new Color(0.24f, 0.78f, 0.98f, 0.78f));
 
-            Text lobbyStatus = CreateAnchoredLabel(lobbyCard.transform, font, "Host (PC 1) or select a Hosted Game / enter IP (PCs 2-6).", new Vector2(0.03f, 0.342f), new Vector2(0.97f, 0.392f), 15, TextAnchor.MiddleCenter);
+            Text lobbyStatus = CreateAnchoredLabel(lobbyCard.transform, font, "Host a room or select a Hosted Game / enter host IP (up to 12 players).", new Vector2(0.03f, 0.395f), new Vector2(0.97f, 0.44f), 15, TextAnchor.MiddleCenter);
             lobbyStatus.color = new Color(0.58f, 0.92f, 1f);
 
-            Text ipBoxHint = CreateAnchoredLabel(lobbyCard.transform, font, "SERVER IP:", new Vector2(0.03f, 0.252f), new Vector2(0.145f, 0.332f), 14, TextAnchor.MiddleLeft);
+            Button modeBtn = CreateAnchoredButton(lobbyCard.transform, font, "MODE: BATTLE ROYALE", new Vector2(0.03f, 0.32f), new Vector2(0.48f, 0.39f), menu.OnToggleMatchModeClicked, new Color(0.11f, 0.18f, 0.36f, 0.98f), 14, new Color(0.26f, 0.88f, 1f, 0.85f));
+            Text modeBtnTxt = modeBtn.GetComponentInChildren<Text>();
+            Button switchTeamBtn = CreateAnchoredButton(lobbyCard.transform, font, "SWITCH TEAM (BLUE/RED)", new Vector2(0.50f, 0.32f), new Vector2(0.78f, 0.39f), menu.OnSwitchTeamClicked, new Color(0.22f, 0.12f, 0.40f, 0.96f), 14, new Color(0.70f, 0.42f, 1f, 0.82f));
+            CreateAnchoredButton(lobbyCard.transform, font, "SETTINGS", new Vector2(0.80f, 0.32f), new Vector2(0.97f, 0.39f), menu.OnSettingsClicked, new Color(0.08f, 0.22f, 0.34f, 0.96f), 14, new Color(0.28f, 0.92f, 0.82f, 0.84f));
+
+            Text ipBoxHint = CreateAnchoredLabel(lobbyCard.transform, font, "SERVER IP:", new Vector2(0.03f, 0.23f), new Vector2(0.145f, 0.305f), 14, TextAnchor.MiddleLeft);
             ipBoxHint.color = new Color(0.75f, 0.88f, 1f);
-            InputField ipInput = CreateAnchoredInputField(lobbyCard.transform, font, "127.0.0.1", new Vector2(0.145f, 0.252f), new Vector2(0.39f, 0.332f));
-            CreateAnchoredButton(lobbyCard.transform, font, "HOST 6P", new Vector2(0.40f, 0.252f), new Vector2(0.575f, 0.332f), menu.OnCreateRoomClicked, new Color(0.09f, 0.13f, 0.26f, 0.96f), 15, new Color(0.22f, 0.74f, 0.96f, 0.78f));
-            CreateAnchoredButton(lobbyCard.transform, font, "JOIN (IP)", new Vector2(0.585f, 0.252f), new Vector2(0.76f, 0.332f), menu.OnJoinRoomClicked, new Color(0.09f, 0.13f, 0.26f, 0.96f), 15, new Color(0.60f, 0.28f, 0.96f, 0.78f));
-            Button leaveBtn = CreateAnchoredButton(lobbyCard.transform, font, "CLOSE / LEAVE", new Vector2(0.77f, 0.252f), new Vector2(0.97f, 0.332f), menu.OnLeaveRoomClicked, new Color(0.36f, 0.09f, 0.14f, 0.96f), 14, new Color(0.95f, 0.30f, 0.34f, 0.85f));
+            InputField ipInput = CreateAnchoredInputField(lobbyCard.transform, font, "127.0.0.1", new Vector2(0.145f, 0.23f), new Vector2(0.39f, 0.305f));
+            CreateAnchoredButton(lobbyCard.transform, font, "HOST ROOM", new Vector2(0.40f, 0.23f), new Vector2(0.575f, 0.305f), menu.OnCreateRoomClicked, new Color(0.09f, 0.13f, 0.26f, 0.96f), 15, new Color(0.22f, 0.74f, 0.96f, 0.78f));
+            CreateAnchoredButton(lobbyCard.transform, font, "JOIN (IP)", new Vector2(0.585f, 0.23f), new Vector2(0.76f, 0.305f), menu.OnJoinRoomClicked, new Color(0.09f, 0.13f, 0.26f, 0.96f), 15, new Color(0.60f, 0.28f, 0.96f, 0.78f));
+            Button leaveBtn = CreateAnchoredButton(lobbyCard.transform, font, "CLOSE / LEAVE", new Vector2(0.77f, 0.23f), new Vector2(0.97f, 0.305f), menu.OnLeaveRoomClicked, new Color(0.36f, 0.09f, 0.14f, 0.96f), 14, new Color(0.95f, 0.30f, 0.34f, 0.85f));
             Text leaveBtnTxt = leaveBtn.GetComponentInChildren<Text>();
 
-            Button readyBtn = CreateAnchoredButton(lobbyCard.transform, font, "CLICK READY", new Vector2(0.03f, 0.145f), new Vector2(0.49f, 0.235f), menu.OnToggleReadyClicked, new Color(0.48f, 0.18f, 0.86f, 1f), 20, new Color(0.74f, 0.42f, 1f, 0.92f));
+            Button readyBtn = CreateAnchoredButton(lobbyCard.transform, font, "CLICK READY", new Vector2(0.03f, 0.13f), new Vector2(0.49f, 0.215f), menu.OnToggleReadyClicked, new Color(0.48f, 0.18f, 0.86f, 1f), 20, new Color(0.74f, 0.42f, 1f, 0.92f));
             Text readyBtnTxt = readyBtn.GetComponentInChildren<Text>();
             Image readyBtnImg = readyBtn.GetComponent<Image>();
 
-            Button startMatchBtn = CreateAnchoredButton(lobbyCard.transform, font, "START MATCH (HOST)", new Vector2(0.51f, 0.145f), new Vector2(0.97f, 0.235f), menu.OnStartMatchClicked, new Color(0.06f, 0.54f, 0.76f, 1f), 18, new Color(0.26f, 0.92f, 1f, 0.95f));
+            Button startMatchBtn = CreateAnchoredButton(lobbyCard.transform, font, "START MATCH (HOST)", new Vector2(0.51f, 0.13f), new Vector2(0.97f, 0.215f), menu.OnStartMatchClicked, new Color(0.06f, 0.54f, 0.76f, 1f), 18, new Color(0.26f, 0.92f, 1f, 0.95f));
             Text startMatchBtnTxt = startMatchBtn.GetComponentInChildren<Text>();
 
-            CreateAnchoredButton(lobbyCard.transform, font, "<- FIGHTER", new Vector2(0.03f, 0.03f), new Vector2(0.24f, 0.12f), menu.OnGoToCharacterSelect, new Color(0.09f, 0.13f, 0.25f, 0.96f), 17, new Color(0.36f, 0.46f, 0.88f, 0.65f));
-            CreateAnchoredButton(lobbyCard.transform, font, "<- GUNS", new Vector2(0.26f, 0.03f), new Vector2(0.47f, 0.12f), menu.OnGoToWeaponLoadout, new Color(0.09f, 0.13f, 0.25f, 0.96f), 17, new Color(0.36f, 0.46f, 0.88f, 0.65f));
-            CreateAnchoredButton(lobbyCard.transform, font, "SOLO PRACTICE MAP", new Vector2(0.49f, 0.03f), new Vector2(0.97f, 0.12f), menu.OnTrainingClicked, new Color(0.08f, 0.42f, 0.66f, 1f), 19, new Color(0.28f, 0.92f, 1f, 0.85f));
+            CreateAnchoredButton(lobbyCard.transform, font, "<- FIGHTER", new Vector2(0.03f, 0.03f), new Vector2(0.23f, 0.115f), menu.OnGoToCharacterSelect, new Color(0.09f, 0.13f, 0.25f, 0.96f), 16, new Color(0.36f, 0.46f, 0.88f, 0.65f));
+            CreateAnchoredButton(lobbyCard.transform, font, "<- GUNS", new Vector2(0.25f, 0.03f), new Vector2(0.45f, 0.115f), menu.OnGoToWeaponLoadout, new Color(0.09f, 0.13f, 0.25f, 0.96f), 16, new Color(0.36f, 0.46f, 0.88f, 0.65f));
+            CreateAnchoredButton(lobbyCard.transform, font, "SOLO TRAINING (5 BOTS)", new Vector2(0.47f, 0.03f), new Vector2(0.97f, 0.115f), menu.OnTrainingClicked, new Color(0.08f, 0.42f, 0.66f, 1f), 18, new Color(0.28f, 0.92f, 1f, 0.85f));
 
-            // ─── PROFILE & MATCH HISTORY ────────────────────────────────────────────────
+            // ─── PROFILE, SETTINGS & MATCH HISTORY ──────────────────────────────────────
             GameObject profilePanel = CreatePanel(canvasRoot, "ProfilePanel", new Color(0.032f, 0.045f, 0.095f, 0.96f));
             CreateAnchoredLabel(profilePanel.transform, font, "PLAYER PROFILE", new Vector2(0.25f, 0.65f), new Vector2(0.75f, 0.78f), 32, TextAnchor.MiddleCenter);
             InputField nameInput = CreateAnchoredInputField(profilePanel.transform, font, "Operator", new Vector2(0.35f, 0.50f), new Vector2(0.65f, 0.58f));
@@ -577,6 +584,38 @@ namespace SixArena.Editor
             Text historyText = CreateAnchoredLabel(historyPanel.transform, font, "No matches played yet.", new Vector2(0.15f, 0.30f), new Vector2(0.85f, 0.68f), 20, TextAnchor.MiddleCenter);
             CreateAnchoredButton(historyPanel.transform, font, "<- BACK", new Vector2(0.38f, 0.14f), new Vector2(0.62f, 0.22f), menu.OnGoToCharacterSelect, new Color(0.10f, 0.14f, 0.28f, 0.96f), 20, new Color(0.60f, 0.28f, 0.96f, 0.80f));
 
+            GameObject settingsPanel = CreatePanel(canvasRoot, "SettingsPanel", new Color(0.025f, 0.038f, 0.085f, 0.95f));
+            GameObject settingsCard = CreateAnchoredBox(settingsPanel.transform, "SettingsCard", new Vector2(0.20f, 0.10f), new Vector2(0.80f, 0.90f), new Color(0.045f, 0.065f, 0.14f, 0.98f));
+            AddBorderOutline(settingsCard, new Color(0.16f, 0.82f, 1f, 0.85f));
+            CreateAccentStripe(settingsCard.transform, new Vector2(0f, 0.985f), new Vector2(1f, 1f), new Color(0.16f, 0.88f, 1f, 1f));
+            Text settingsTitle = CreateAnchoredLabel(settingsCard.transform, font, "LOBBY & COMBAT SETTINGS", new Vector2(0.05f, 0.87f), new Vector2(0.95f, 0.96f), 28, TextAnchor.MiddleCenter);
+            settingsTitle.color = new Color(0.30f, 0.92f, 1f);
+
+            CreateAnchoredLabel(settingsCard.transform, font, "MOUSE SENSITIVITY", new Vector2(0.05f, 0.74f), new Vector2(0.36f, 0.82f), 17, TextAnchor.MiddleLeft);
+            Slider mouseSensSlider = CreateAnchoredSlider(settingsCard.transform, new Vector2(0.38f, 0.755f), new Vector2(0.81f, 0.805f), 0.15f, 3.0f, 1.0f);
+            Text sensValLabel = CreateAnchoredLabel(settingsCard.transform, font, "1.00", new Vector2(0.83f, 0.74f), new Vector2(0.95f, 0.82f), 17, TextAnchor.MiddleRight);
+
+            CreateAnchoredLabel(settingsCard.transform, font, "ADS SCOPE SENS", new Vector2(0.05f, 0.62f), new Vector2(0.36f, 0.70f), 17, TextAnchor.MiddleLeft);
+            Slider adsSensSlider = CreateAnchoredSlider(settingsCard.transform, new Vector2(0.38f, 0.635f), new Vector2(0.81f, 0.685f), 0.20f, 1.5f, 0.65f);
+            Text adsValLabel = CreateAnchoredLabel(settingsCard.transform, font, "0.65", new Vector2(0.83f, 0.62f), new Vector2(0.95f, 0.70f), 17, TextAnchor.MiddleRight);
+
+            CreateAnchoredLabel(settingsCard.transform, font, "MASTER VOLUME", new Vector2(0.05f, 0.50f), new Vector2(0.36f, 0.58f), 17, TextAnchor.MiddleLeft);
+            Slider masterVolSlider = CreateAnchoredSlider(settingsCard.transform, new Vector2(0.38f, 0.515f), new Vector2(0.81f, 0.565f), 0f, 1f, 0.85f);
+            Text masterValLabel = CreateAnchoredLabel(settingsCard.transform, font, "85%", new Vector2(0.83f, 0.50f), new Vector2(0.95f, 0.58f), 17, TextAnchor.MiddleRight);
+
+            CreateAnchoredLabel(settingsCard.transform, font, "LOBBY MUSIC VOLUME", new Vector2(0.05f, 0.38f), new Vector2(0.36f, 0.46f), 17, TextAnchor.MiddleLeft);
+            Slider musicVolSlider = CreateAnchoredSlider(settingsCard.transform, new Vector2(0.38f, 0.395f), new Vector2(0.81f, 0.445f), 0f, 1f, 0.65f);
+            Text musicValLabel = CreateAnchoredLabel(settingsCard.transform, font, "65%", new Vector2(0.83f, 0.38f), new Vector2(0.95f, 0.46f), 17, TextAnchor.MiddleRight);
+
+            Button defaultViewBtn = CreateAnchoredButton(settingsCard.transform, font, "VIEW: THIRD-PERSON (TPS)", new Vector2(0.05f, 0.21f), new Vector2(0.35f, 0.31f), menu.OnToggleDefaultViewClicked, new Color(0.09f, 0.16f, 0.32f, 0.96f), 14, new Color(0.24f, 0.84f, 1f, 0.78f));
+            Text defaultViewTxt = defaultViewBtn.GetComponentInChildren<Text>();
+            Button invertYBtn = CreateAnchoredButton(settingsCard.transform, font, "INVERT Y: OFF", new Vector2(0.37f, 0.21f), new Vector2(0.64f, 0.31f), menu.OnToggleInvertYClicked, new Color(0.09f, 0.16f, 0.32f, 0.96f), 14, new Color(0.24f, 0.84f, 1f, 0.78f));
+            Text invertYTxt = invertYBtn.GetComponentInChildren<Text>();
+            Button qualityBtn = CreateAnchoredButton(settingsCard.transform, font, "QUALITY: ULTRA", new Vector2(0.66f, 0.21f), new Vector2(0.95f, 0.31f), menu.OnCycleQualityClicked, new Color(0.14f, 0.12f, 0.34f, 0.96f), 14, new Color(0.66f, 0.32f, 1f, 0.78f));
+            Text qualityTxt = qualityBtn.GetComponentInChildren<Text>();
+
+            CreateAnchoredButton(settingsCard.transform, font, "SAVE & BACK", new Vector2(0.28f, 0.06f), new Vector2(0.72f, 0.16f), menu.OnSaveAndCloseSettingsClicked, new Color(0.06f, 0.56f, 0.78f, 1f), 20, new Color(0.28f, 0.94f, 1f, 0.95f));
+
             // Bind Serialized References cleanly
             SerializedObject so = new SerializedObject(menu);
             so.FindProperty("characterSelectPanel").objectReferenceValue = charPanel;
@@ -584,6 +623,7 @@ namespace SixArena.Editor
             so.FindProperty("lobbyPanel").objectReferenceValue = lobbyPanel;
             so.FindProperty("profilePanel").objectReferenceValue = profilePanel;
             so.FindProperty("matchHistoryPanel").objectReferenceValue = historyPanel;
+            so.FindProperty("settingsPanel").objectReferenceValue = settingsPanel;
             so.FindProperty("showcaseStageTransform").objectReferenceValue = showcaseStage;
             so.FindProperty("characterPedestalObject").objectReferenceValue = pedestalObject;
             so.FindProperty("previewStagePivot").objectReferenceValue = previewPivot;
@@ -634,6 +674,20 @@ namespace SixArena.Editor
             so.FindProperty("matchHistoryLabel").objectReferenceValue = historyText;
             so.FindProperty("joinIpInput").objectReferenceValue = ipInput;
             so.FindProperty("playerNameInput").objectReferenceValue = nameInput;
+            so.FindProperty("modeButton").objectReferenceValue = modeBtn;
+            so.FindProperty("modeButtonLabel").objectReferenceValue = modeBtnTxt;
+            so.FindProperty("switchTeamButton").objectReferenceValue = switchTeamBtn;
+            so.FindProperty("mouseSensSlider").objectReferenceValue = mouseSensSlider;
+            so.FindProperty("adsSensSlider").objectReferenceValue = adsSensSlider;
+            so.FindProperty("masterVolSlider").objectReferenceValue = masterVolSlider;
+            so.FindProperty("musicVolSlider").objectReferenceValue = musicVolSlider;
+            so.FindProperty("sensValueLabel").objectReferenceValue = sensValLabel;
+            so.FindProperty("adsSensValueLabel").objectReferenceValue = adsValLabel;
+            so.FindProperty("masterVolValueLabel").objectReferenceValue = masterValLabel;
+            so.FindProperty("musicVolValueLabel").objectReferenceValue = musicValLabel;
+            so.FindProperty("defaultViewBtnLabel").objectReferenceValue = defaultViewTxt;
+            so.FindProperty("invertYBtnLabel").objectReferenceValue = invertYTxt;
+            so.FindProperty("qualityBtnLabel").objectReferenceValue = qualityTxt;
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 
@@ -865,6 +919,75 @@ namespace SixArena.Editor
             return dd;
         }
 
+        private static Slider CreateAnchoredSlider(
+            Transform parent,
+            Vector2 anchorMin,
+            Vector2 anchorMax,
+            float minValue,
+            float maxValue,
+            float defaultValue)
+        {
+            var root = new GameObject("Slider");
+            root.transform.SetParent(parent, false);
+            RectTransform rt = root.AddComponent<RectTransform>();
+            rt.anchorMin = anchorMin;
+            rt.anchorMax = anchorMax;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            var bgGo = new GameObject("Background");
+            bgGo.transform.SetParent(root.transform, false);
+            RectTransform bgRt = bgGo.AddComponent<RectTransform>();
+            bgRt.anchorMin = new Vector2(0f, 0.28f);
+            bgRt.anchorMax = new Vector2(1f, 0.72f);
+            bgRt.offsetMin = Vector2.zero;
+            bgRt.offsetMax = Vector2.zero;
+            Image bgImg = bgGo.AddComponent<Image>();
+            bgImg.color = new Color(0.08f, 0.12f, 0.24f, 1f);
+
+            var fillArea = new GameObject("Fill Area");
+            fillArea.transform.SetParent(root.transform, false);
+            RectTransform faRt = fillArea.AddComponent<RectTransform>();
+            faRt.anchorMin = new Vector2(0f, 0.28f);
+            faRt.anchorMax = new Vector2(1f, 0.72f);
+            faRt.offsetMin = Vector2.zero;
+            faRt.offsetMax = Vector2.zero;
+
+            var fillGo = new GameObject("Fill");
+            fillGo.transform.SetParent(fillArea.transform, false);
+            RectTransform fillRt = fillGo.AddComponent<RectTransform>();
+            fillRt.anchorMin = Vector2.zero;
+            fillRt.anchorMax = Vector2.one;
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+            Image fillImg = fillGo.AddComponent<Image>();
+            fillImg.color = new Color(0.16f, 0.84f, 1f, 0.95f);
+
+            var handleArea = new GameObject("Handle Slide Area");
+            handleArea.transform.SetParent(root.transform, false);
+            RectTransform haRt = handleArea.AddComponent<RectTransform>();
+            haRt.anchorMin = Vector2.zero;
+            haRt.anchorMax = Vector2.one;
+            haRt.offsetMin = new Vector2(8f, 0f);
+            haRt.offsetMax = new Vector2(-8f, 0f);
+
+            var handleGo = new GameObject("Handle");
+            handleGo.transform.SetParent(handleArea.transform, false);
+            RectTransform hRt = handleGo.AddComponent<RectTransform>();
+            hRt.sizeDelta = new Vector2(18f, 0f);
+            Image handleImg = handleGo.AddComponent<Image>();
+            handleImg.color = new Color(0.95f, 0.98f, 1f, 1f);
+
+            Slider slider = root.AddComponent<Slider>();
+            slider.fillRect = fillRt;
+            slider.handleRect = hRt;
+            slider.targetGraphic = handleImg;
+            slider.minValue = minValue;
+            slider.maxValue = maxValue;
+            slider.value = defaultValue;
+            return slider;
+        }
+
         private static void CreateTopLeftLogoBadge(Transform parent, Font font, Sprite logoSprite, Vector2 anchorMin, Vector2 anchorMax)
         {
             GameObject container = CreateAnchoredBox(parent, "BrandLogoBadge", anchorMin, anchorMax, new Color(0f, 0f, 0f, 0f));
@@ -1050,8 +1173,7 @@ namespace SixArena.Editor
             EditorBuildSettings.scenes = new[]
             {
                 new EditorBuildSettingsScene(MainMenuScenePath, true),
-                new EditorBuildSettingsScene(BattlefieldScenePath, true),
-                new EditorBuildSettingsScene(CharacterTestScenePath, true)
+                new EditorBuildSettingsScene(BattlefieldScenePath, true)
             };
         }
 

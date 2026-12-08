@@ -10,10 +10,12 @@ namespace SixArena.Audio
     public sealed class AudioManager : MonoBehaviour
     {
         [SerializeField, Min(4)] private int initialPoolSize = 16;
+        [SerializeField, Min(8)] private int maxTotalSources = 40;
         [SerializeField] private AudioSource musicSource;
         [SerializeField] private AudioSource ambientSource;
 
         private readonly Queue<AudioSource> pool = new Queue<AudioSource>();
+        private int totalCreatedSources;
 
         public static AudioManager Instance { get; private set; }
 
@@ -21,6 +23,7 @@ namespace SixArena.Audio
         {
             if (Instance != null && Instance != this)
             {
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -37,7 +40,9 @@ namespace SixArena.Audio
             if (clip == null)
                 return;
 
-            AudioSource src = pool.Count > 0 ? pool.Dequeue() : CreatePooledSource();
+            AudioSource src = pool.Count > 0 ? pool.Dequeue() : (totalCreatedSources < maxTotalSources ? CreatePooledSource() : null);
+            if (src == null)
+                return;
             src.transform.position = worldPosition;
             src.spatialBlend = spatialBlend;
             src.volume = Mathf.Clamp01(volume);
@@ -54,6 +59,7 @@ namespace SixArena.Audio
 
         private AudioSource CreatePooledSource()
         {
+            totalCreatedSources++;
             var go = new GameObject("PooledAudioSource");
             go.transform.SetParent(transform, false);
             AudioSource src = go.AddComponent<AudioSource>();

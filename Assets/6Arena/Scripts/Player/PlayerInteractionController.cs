@@ -11,6 +11,7 @@ namespace SixArena.Player
     [DisallowMultipleComponent]
     public sealed class PlayerInteractionController : NetworkBehaviour
     {
+        private const float ReviveDurationSeconds = 3f;
         [SerializeField, Min(1f)] private float interactRadius = 3.2f;
         [SerializeField] private LayerMask interactMask = ~0;
         [SerializeField] private PlayerInventoryController inventory;
@@ -22,6 +23,8 @@ namespace SixArena.Player
         private VehicleController nearestVehicle;
         private VehicleController occupiedVehicle;
         private float nextScanTime;
+        private CharacterHealth revivingTarget;
+        private float reviveProgress;
 
         public string CurrentPrompt { get; private set; } = string.Empty;
 
@@ -56,17 +59,7 @@ namespace SixArena.Player
 
             if (nearestKnockedPlayer != null)
             {
-                animationDriver?.TriggerAction(CharacterAnimAction.Revive);
-                if (IsSpawned)
-                {
-                    NetworkObject targetNet = nearestKnockedPlayer.GetComponent<NetworkObject>();
-                    if (targetNet != null)
-                        RequestRevivePlayerRpc(targetNet);
-                }
-                else
-                {
-                    nearestKnockedPlayer.Revive();
-                }
+                CurrentPrompt = "Hold [F] to revive (3s)";
                 return;
             }
 
@@ -87,6 +80,44 @@ namespace SixArena.Player
             }
         }
 
+        public void UpdateRevive(bool interactHeld, float deltaTime)
+        {
+            if (!interactHeld || nearestKnockedPlayer == null || !CanReviveTarget(nearestKnockedPlayer))
+            {
+                revivingTarget = null;
+                reviveProgress = 0f;
+                return;
+            }
+
+            if (revivingTarget != nearestKnockedPlayer)
+            {
+                revivingTarget = nearestKnockedPlayer;
+                reviveProgress = 0f;
+            }
+
+            reviveProgress += Mathf.Max(0f, deltaTime);
+            if (reviveProgress < ReviveDurationSeconds)
+            {
+                CurrentPrompt = $"Reviving... {Mathf.CeilToInt(ReviveDurationSeconds - reviveProgress)}s";
+                return;
+            }
+
+            CharacterHealth target = revivingTarget;
+            revivingTarget = null;
+            reviveProgress = 0f;
+            animationDriver?.TriggerAction(CharacterAnimAction.Revive);
+            if (IsSpawned)
+            {
+                NetworkObject targetNet = target != null ? target.GetComponent<NetworkObject>() : null;
+                if (targetNet != null)
+                    RequestRevivePlayerRpc(targetNet);
+            }
+            else if (target != null)
+            {
+                target.Revive();
+            }
+        }
+
         [Rpc(SendTo.Server)]
         private void RequestRevivePlayerRpc(NetworkObjectReference targetRef)
         {
@@ -97,8 +128,20 @@ namespace SixArena.Player
                 return;
 
             CharacterHealth targetHealth = targetObj.GetComponent<CharacterHealth>();
-            if (targetHealth != null && targetHealth.IsKnockedDown && !targetHealth.IsDead)
+            if (targetHealth != null && targetHealth.IsKnockedDown && !targetHealth.IsDead && CanReviveTarget(targetHealth))
                 targetHealth.Revive();
+        }
+
+        private bool CanReviveTarget(CharacterHealth targetHealth)
+        {
+            MatchManager match = MatchManager.Instance;
+            if (match == null || (match.CurrentMatchMode != SixArena.Core.MatchMode.BattleRoyaleDuo &&
+                                  match.CurrentMatchMode != SixArena.Core.MatchMode.BattleRoyaleSquad))
+                return false;
+
+            PlayerNetworkController reviver = GetComponent<PlayerNetworkController>();
+            PlayerNetworkController target = targetHealth != null ? targetHealth.GetComponent<PlayerNetworkController>() : null;
+            return reviver != null && target != null && reviver.NetTeamId.Value == target.NetTeamId.Value;
         }
 
         private void ScanTargets()
@@ -113,6 +156,11 @@ namespace SixArena.Player
             nearestKnockedPlayer = null;
             nearestVehicle = null;
             CurrentPrompt = string.Empty;
+            if (revivingTarget != null && (!revivingTarget.IsKnockedDown || revivingTarget.IsDead))
+            {
+                revivingTarget = null;
+                reviveProgress = 0f;
+            }
 
             int count = Physics.OverlapSphereNonAlloc(transform.position + Vector3.up * 0.9f, interactRadius, overlapBuffer, interactMask, QueryTriggerInteraction.Collide);
             float bestDist = float.MaxValue;
@@ -130,11 +178,13 @@ namespace SixArena.Player
                 CharacterHealth knocked = col.GetComponentInParent<CharacterHealth>();
                 if (knocked != null && knocked.IsKnockedDown && !knocked.IsDead)
                 {
+                    if (!CanReviveTarget(knocked))
+                        continue;
                     bestDist = dist;
                     nearestKnockedPlayer = knocked;
                     nearestLoot = null;
                     nearestVehicle = null;
-                    CurrentPrompt = "[F] Revive Player";
+                    CurrentPrompt = "Hold [F] to revive (3s)";
                     continue;
                 }
 

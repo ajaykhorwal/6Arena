@@ -12,6 +12,23 @@ namespace SixArena.Tests.EditMode
     public sealed class SixArenaCoreAndCombatTests
     {
         [Test]
+        public void ParachuteVisual_DeploysReadyMadeCanopyAsset()
+        {
+            var player = new GameObject("TestParachutePlayer");
+            ParachuteVisual parachute = player.AddComponent<ParachuteVisual>();
+
+            parachute.SetDeployed(true);
+            MeshRenderer canopy = player.GetComponentInChildren<MeshRenderer>(true);
+            Assert.IsNotNull(canopy, "The imported canopy model should be loaded from Resources.");
+            Assert.IsTrue(canopy.gameObject.activeInHierarchy);
+            Assert.IsTrue(canopy.GetComponent<MeshFilter>().sharedMesh.vertexCount > 0);
+
+            parachute.SetDeployed(false);
+            Assert.IsFalse(canopy.gameObject.activeInHierarchy);
+            Object.DestroyImmediate(player);
+        }
+
+        [Test]
         public void WeaponStats_EvaluateDamage_AppliesHeadshotLimbAndFalloff()
         {
             WeaponStatsSO stats = ScriptableObject.CreateInstance<WeaponStatsSO>();
@@ -196,8 +213,9 @@ namespace SixArena.Tests.EditMode
             Assert.GreaterOrEqual(health.AutoRegenRatePerSecond, 5.0f);
             Assert.LessOrEqual(health.AutoRegenRatePerSecond, 7.0f);
 
+            Assert.AreEqual(200f, health.MaximumHealth, 0.01f);
             Assert.IsTrue(health.ApplyDamage(30f, 1.0f, 10, new Vector3(10f, 0f, 5f), HitZone.Body));
-            Assert.AreEqual(70f, health.CurrentHealth, 0.01f);
+            Assert.AreEqual(170f, health.CurrentHealth, 0.01f);
             Assert.AreEqual(0f, health.TimeSinceLastDamage, 0.001f);
             Assert.IsFalse(health.IsAutoHealing);
             Assert.IsTrue(health.HasLastDamageOrigin);
@@ -274,6 +292,204 @@ namespace SixArena.Tests.EditMode
             Assert.AreEqual("192.168.0.105", settings.lastServerIp);
             Assert.AreEqual(GameConstants.DefaultGamePort, settings.lastServerPort);
             Assert.IsTrue(settings.useWebSockets);
+        }
+
+        [Test]
+        public void Tdm3v3ConstantsAndTeamIdRoundTrip_AreValid()
+        {
+            Assert.AreEqual(180f, GameConstants.TdmMatchDurationSeconds, 0.01f);
+            Assert.AreEqual(3.0f, GameConstants.TdmRespawnDelaySeconds, 0.01f);
+            Assert.AreEqual((byte)0, (byte)MatchMode.BattleRoyale);
+            Assert.AreEqual((byte)1, (byte)MatchMode.TeamDeathmatch);
+
+            var p = new LobbyPlayerState
+            {
+                ClientId = 5,
+                TeamId = 1,
+                IsReady = true
+            };
+            Assert.AreEqual(1, p.TeamId);
+        }
+
+        [Test]
+        public void ThirdPersonCameraController_FpsAndScope_HideNestedLocalBodyAndShowFpsRig()
+        {
+            var root = new GameObject("TestCharacterRoot");
+            var bodyObj = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            bodyObj.name = "CharacterBody";
+            bodyObj.transform.SetParent(root.transform, false);
+            var hatObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            hatObj.name = "PirateHatAccessory";
+            hatObj.transform.SetParent(bodyObj.transform, false);
+
+            var pivot = new GameObject("CameraPivot");
+            pivot.transform.SetParent(root.transform, false);
+            var camObj = new GameObject("PlayerCamera");
+            camObj.transform.SetParent(pivot.transform, false);
+            Camera cam = camObj.AddComponent<Camera>();
+            cam.cullingMask = -1; // Matches Unity prefab Everything mask (0xFFFFFFFF)
+
+            ThirdPersonCameraController camCtrl = root.AddComponent<ThirdPersonCameraController>();
+            camCtrl.Configure(root.transform, pivot.transform, cam, null);
+            camCtrl.SetCursorOwnership(true);
+
+            camCtrl.SetPerspective(CameraPerspectiveMode.ThirdPerson);
+            camCtrl.SetScopeBlend(0f);
+            Assert.IsFalse(camCtrl.ShouldHideLocalBody);
+            Assert.IsFalse(camCtrl.ShouldUseFirstPersonViewmodel);
+
+            camCtrl.SetScopeBlend(0.5f);
+            Assert.IsTrue(camCtrl.ShouldHideLocalBody);
+            Assert.IsTrue(camCtrl.ShouldUseFirstPersonViewmodel);
+
+            camCtrl.SetScopeBlend(0f);
+            camCtrl.SetPerspective(CameraPerspectiveMode.FirstPerson);
+            Assert.IsTrue(camCtrl.ShouldHideLocalBody);
+            Assert.IsTrue(camCtrl.ShouldUseFirstPersonViewmodel);
+            Assert.IsNotNull(camCtrl.FirstPersonRig);
+            Assert.IsTrue(camCtrl.FirstPersonRig.WeaponAnchor.gameObject.activeSelf);
+
+            int localBodyLayer = LayerMask.NameToLayer(GameConstants.LayerLocalPlayerModel);
+            if (localBodyLayer >= 0)
+            {
+                Assert.AreEqual(localBodyLayer, hatObj.layer);
+                Assert.AreEqual(0, cam.cullingMask & (1 << localBodyLayer));
+            }
+            else
+            {
+                Assert.IsFalse(hatObj.GetComponent<Renderer>().enabled);
+            }
+
+            Object.DestroyImmediate(root);
+        }
+
+        [Test]
+        public void WeaponController_And_FirstPersonRig_AlignScopeAndSuspendTpsHandIk()
+        {
+            WeaponStatsSO ak47 = ScriptableObject.CreateInstance<WeaponStatsSO>();
+            ak47.weaponId = WeaponId.AssaultRifle;
+            ak47.category = WeaponCategory.AssaultRifle;
+            ak47.slot = WeaponSlot.Primary;
+            ak47.usesMagnifiedScope = true;
+
+            WeaponStatsSO awm = ScriptableObject.CreateInstance<WeaponStatsSO>();
+            awm.weaponId = WeaponId.SniperRifle;
+            awm.category = WeaponCategory.SniperRifle;
+            awm.slot = WeaponSlot.Primary;
+            awm.usesMagnifiedScope = true;
+
+            var root = new GameObject("TestScopedOperator");
+            var pivot = new GameObject("CameraPivot");
+            pivot.transform.SetParent(root.transform, false);
+            var camObj = new GameObject("PlayerCamera");
+            camObj.transform.SetParent(pivot.transform, false);
+            Camera cam = camObj.AddComponent<Camera>();
+
+            ThirdPersonCameraController camCtrl = root.AddComponent<ThirdPersonCameraController>();
+            camCtrl.Configure(root.transform, pivot.transform, cam, null);
+            camCtrl.SetCursorOwnership(true);
+            Transform anchor = camCtrl.EnsureFirstPersonRig();
+
+            WeaponController wc = root.AddComponent<WeaponController>();
+            typeof(WeaponController)
+                .GetField("cameraController", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                ?.SetValue(wc, camCtrl);
+            wc.SetFpsWeaponAnchor(anchor);
+
+            camCtrl.SetPerspective(CameraPerspectiveMode.FirstPerson);
+            var cmd = new CharacterCommand { AimHeld = true };
+
+            // 1. AKM stays visible with open optic when scoped
+            wc.EquipWeapon(ak47, switchToSlot: true);
+            Assert.IsNull(wc.LeftHandIkTarget);
+            Assert.IsNull(wc.RightHandIkTarget);
+            camCtrl.FirstPersonRig.UpdateRig(cmd, null, false, 0.02f, false, 1.0f, 0f, ak47.weaponId, ak47.category, wc.ActiveVisualRig?.RightHandGripTarget, wc.ActiveVisualRig?.LeftHandGripTarget);
+            foreach (Renderer r in anchor.GetComponentsInChildren<Renderer>(true))
+                Assert.IsTrue(r.enabled, $"AKM viewmodel renderer '{r.name}' must remain visible when scoped.");
+
+            // 2. AWM stays visible during scope-in alignment, then clears at 8x eye-relief (>= 0.72)
+            wc.EquipWeapon(awm, switchToSlot: true);
+            camCtrl.FirstPersonRig.UpdateRig(cmd, null, false, 0.02f, false, 0.4f, 0f, awm.weaponId, awm.category, wc.ActiveVisualRig?.RightHandGripTarget, wc.ActiveVisualRig?.LeftHandGripTarget);
+            foreach (Renderer r in anchor.GetComponentsInChildren<Renderer>(true))
+                Assert.IsTrue(r.enabled, $"AWM viewmodel renderer '{r.name}' must remain visible while raising to eye.");
+
+            camCtrl.FirstPersonRig.UpdateRig(cmd, null, false, 0.02f, false, 1.0f, 0f, awm.weaponId, awm.category, wc.ActiveVisualRig?.RightHandGripTarget, wc.ActiveVisualRig?.LeftHandGripTarget);
+            foreach (Renderer r in anchor.GetComponentsInChildren<Renderer>(true))
+                Assert.IsFalse(r.enabled, $"AWM physical viewmodel '{r.name}' must hide cleanly inside full 8x scope.");
+
+            Object.DestroyImmediate(ak47);
+            Object.DestroyImmediate(awm);
+            Object.DestroyImmediate(root);
+        }
+
+        [Test]
+        public void ZoneManager_DisableZoneServer_ClearsActiveZoneAndStopsDamage()
+        {
+            var go = new GameObject("TestZoneManager");
+            ZoneManager zm = go.AddComponent<ZoneManager>();
+
+            zm.InitializeOfflineZone();
+            Assert.IsTrue(zm.IsZoneActive);
+            Assert.IsFalse(zm.IsPositionInSafeZone(new Vector3(999f, 0f, 999f)));
+
+            zm.DisableZoneServer();
+            Assert.IsFalse(zm.IsZoneActive);
+            Assert.IsFalse(zm.IsShrinking);
+            Assert.IsTrue(zm.IsPositionInSafeZone(new Vector3(999f, 0f, 999f)));
+
+            Object.DestroyImmediate(go);
+        }
+
+        [Test]
+        public void CharacterHealth_TdmRespawn_RestoresFullHealthAndClearsDeath()
+        {
+            var go = new GameObject("TestTdmHealth");
+            CharacterHealth health = go.AddComponent<CharacterHealth>();
+            health.SetKnockdownEnabled(false);
+            health.Respawn();
+
+            Assert.IsTrue(health.ApplyDamage(500f, 1f, 3));
+            Assert.IsTrue(health.IsDead);
+            Assert.IsFalse(health.IsKnockedDown);
+
+            health.Respawn();
+            health.ApplyArmor(75f);
+            Assert.IsFalse(health.IsDead);
+            Assert.IsFalse(health.IsKnockedDown);
+            Assert.AreEqual(health.MaximumHealth, health.CurrentHealth, 0.01f);
+            Assert.AreEqual(75f, health.CurrentArmor, 0.01f);
+
+            Object.DestroyImmediate(go);
+        }
+
+        [Test]
+        public void WeaponController_HostSlotSwitchAndHolster_NeverRecurses()
+        {
+            var go = new GameObject("TestHostSlotSwitch");
+            WeaponController wc = go.AddComponent<WeaponController>();
+            WeaponStatsSO ak = ScriptableObject.CreateInstance<WeaponStatsSO>();
+            ak.weaponId = WeaponId.AssaultRifle;
+            ak.slot = WeaponSlot.Primary;
+            ak.category = WeaponCategory.AssaultRifle;
+            ak.magazineCapacity = 30;
+            wc.EquipWeapon(ak, switchToSlot: true);
+
+            int rpcCount = 0;
+            wc.ExternalNetworkSlotSwitchHandler = slot =>
+            {
+                rpcCount++;
+                Assert.LessOrEqual(rpcCount, 4, "Slot switch handler must never recurse.");
+                wc.SelectSlot(slot, notifyNetwork: false);
+            };
+
+            wc.ToggleHolster();
+            Assert.AreEqual(WeaponSlot.Unarmed, wc.ActiveSlot);
+            wc.ToggleHolster();
+            Assert.AreEqual(WeaponSlot.Primary, wc.ActiveSlot);
+            Assert.AreEqual(2, rpcCount);
+
+            Object.DestroyImmediate(ak);
+            Object.DestroyImmediate(go);
         }
     }
 }

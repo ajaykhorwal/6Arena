@@ -170,11 +170,14 @@ namespace SixArena.Combat
 
         private static void BuildAk47(Transform root, out Transform mag, out Transform bolt, out Transform muzzle, out Transform rightGrip, out Transform leftGrip)
         {
-            // Gunmetal Receiver & Dust Cover + Top Red-Dot Sight
+            // Gunmetal Receiver & Dust Cover + Open-Window Red-Dot Sight
             Part(PrimitiveType.Cube, root, "Receiver", new Vector3(0f, 0.025f, 0.07f), new Vector3(0.044f, 0.072f, 0.28f), metalDarkMat);
             Part(PrimitiveType.Cube, root, "DustCover", new Vector3(0f, 0.066f, 0.065f), new Vector3(0.038f, 0.024f, 0.25f), steelMat);
-            Part(PrimitiveType.Cube, root, "RedDotMount", new Vector3(0f, 0.088f, 0.09f), new Vector3(0.028f, 0.024f, 0.055f), metalDarkMat);
-            Part(PrimitiveType.Sphere, root, "RedDotGlow", new Vector3(0f, 0.092f, 0.09f), Vector3.one * 0.010f, holoDotMat);
+            Part(PrimitiveType.Cube, root, "RedDotMount", new Vector3(0f, 0.078f, 0.09f), new Vector3(0.030f, 0.008f, 0.056f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "RedDotPostL", new Vector3(-0.014f, 0.096f, 0.09f), new Vector3(0.004f, 0.034f, 0.050f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "RedDotPostR", new Vector3(0.014f, 0.096f, 0.09f), new Vector3(0.004f, 0.034f, 0.050f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "RedDotHood", new Vector3(0f, 0.114f, 0.09f), new Vector3(0.032f, 0.004f, 0.050f), metalDarkMat);
+            Part(PrimitiveType.Sphere, root, "RedDotGlow", new Vector3(0f, 0.096f, 0.09f), Vector3.one * 0.0032f, holoDotMat);
 
             // Wooden Buttstock + Grip + Handguard
             Part(PrimitiveType.Cube, root, "Stock", new Vector3(0f, 0.005f, -0.17f), new Vector3(0.040f, 0.090f, 0.24f), woodMat).transform.localRotation = Quaternion.Euler(8f, 0f, 0f);
@@ -251,9 +254,11 @@ namespace SixArena.Combat
             Part(PrimitiveType.Cube, root, "StockBottom", new Vector3(0f, -0.015f, -0.17f), new Vector3(0.024f, 0.018f, 0.21f), polymerMat).transform.localRotation = Quaternion.Euler(-12f, 0f, 0f);
             Part(PrimitiveType.Cube, root, "StockButt", new Vector3(0f, 0.012f, -0.27f), new Vector3(0.030f, 0.095f, 0.032f), polymerMat);
 
-            Part(PrimitiveType.Cube, root, "HoloBase", new Vector3(0f, 0.085f, 0.08f), new Vector3(0.032f, 0.022f, 0.075f), metalDarkMat);
-            Part(PrimitiveType.Cube, root, "HoloHood", new Vector3(0f, 0.105f, 0.08f), new Vector3(0.036f, 0.036f, 0.055f), metalDarkMat);
-            Part(PrimitiveType.Sphere, root, "HoloDot", new Vector3(0f, 0.106f, 0.08f), Vector3.one * 0.010f, holoDotMat);
+            Part(PrimitiveType.Cube, root, "HoloBase", new Vector3(0f, 0.079f, 0.08f), new Vector3(0.034f, 0.010f, 0.068f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "HoloWallL", new Vector3(-0.016f, 0.102f, 0.08f), new Vector3(0.004f, 0.038f, 0.052f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "HoloWallR", new Vector3(0.016f, 0.102f, 0.08f), new Vector3(0.004f, 0.038f, 0.052f), metalDarkMat);
+            Part(PrimitiveType.Cube, root, "HoloHood", new Vector3(0f, 0.122f, 0.08f), new Vector3(0.036f, 0.004f, 0.052f), metalDarkMat);
+            Part(PrimitiveType.Sphere, root, "HoloDot", new Vector3(0f, 0.102f, 0.08f), Vector3.one * 0.0032f, holoDotMat);
 
             GameObject magPivot = new GameObject("MagazinePart");
             magPivot.transform.SetParent(root, false);

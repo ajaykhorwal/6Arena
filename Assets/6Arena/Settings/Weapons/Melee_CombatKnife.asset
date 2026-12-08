@@ -24,7 +24,7 @@ MonoBehaviour:
   roundsPerMinute: 110
   pelletsPerShot: 1
   projectileSpeedMetersPerSec: 0
-  baseDamage: 55
+  baseDamage: 70
   headshotMultiplier: 2
   limbMultiplier: 0.78
   effectiveRangeMeters: 65

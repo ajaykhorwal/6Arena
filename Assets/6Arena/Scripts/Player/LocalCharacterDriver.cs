@@ -29,8 +29,34 @@ namespace SixArena.Player
 
         private bool cursorLocked;
         private bool scopeToggledOn;
+        private bool weaponDisabledLastFrame;
+        private bool uiOverlayOpen;
+        private bool dropCountdownActive;
         public event Action InventoryToggleRequested;
         public event Action PauseToggleRequested;
+
+        public void SetUiOverlayOpen(bool open)
+        {
+            uiOverlayOpen = open;
+            if (open)
+            {
+                scopeToggledOn = false;
+                SetCursorLocked(false);
+            }
+            else if (ownership != null && ownership.IsLocallyOwned && !dropCountdownActive)
+            {
+                SetCursorLocked(true);
+            }
+        }
+
+        public void SetDropCountdownActive(bool active)
+        {
+            dropCountdownActive = active;
+            if (cameraController != null)
+                cameraController.SetViewmodelSuppressed(active);
+            if (!active && !uiOverlayOpen && ownership != null && ownership.IsLocallyOwned && Application.isPlaying)
+                SetCursorLocked(true);
+        }
 
         private void Awake()
         {
@@ -104,20 +130,31 @@ namespace SixArena.Player
                 return;
 
             CharacterCommand command = inputSource.ConsumeCommand();
-            if (command.PausePressed)
+            bool knockedDown = health != null && health.IsKnockedDown && !health.IsDead;
+            if (motor.IsParachuting)
             {
-                SetCursorLocked(!cursorLocked);
+                command.FirePressed = false;
+                command.FireHeld = false;
+                command.AimHeld = false;
+            }
+            bool weaponDisabled = knockedDown || (health != null && health.IsDead);
+            motor.SetKnockedDown(knockedDown);
+            if (weaponController != null && weaponDisabled != weaponDisabledLastFrame)
+                weaponController.SetDeadState(weaponDisabled);
+            weaponDisabledLastFrame = weaponDisabled;
+            if (command.PausePressed && !dropCountdownActive)
                 PauseToggleRequested?.Invoke();
-            }
-            if (command.InventoryPressed)
-            {
-                SetCursorLocked(!cursorLocked);
+            if (command.InventoryPressed && !dropCountdownActive)
                 InventoryToggleRequested?.Invoke();
-            }
-            if (!cursorLocked && command.FirePressed)
-                SetCursorLocked(true);
 
-            if (!cursorLocked)
+            if (!uiOverlayOpen && !dropCountdownActive && !cursorLocked && command.FirePressed)
+            {
+                SetCursorLocked(true);
+                command.FirePressed = false;
+                command.FireHeld = false;
+            }
+
+            if (uiOverlayOpen || dropCountdownActive || !cursorLocked)
             {
                 command.Move = Vector2.zero;
                 command.Look = Vector2.zero;
@@ -129,7 +166,51 @@ namespace SixArena.Player
                 command.SlidePressed = false;
                 command.AimHeld = false;
                 command.ScopeTogglePressed = false;
+                command.FirePressed = false;
+                command.FireHeld = false;
+                command.ReloadPressed = false;
+                command.PrimaryWeaponPressed = false;
+                command.SecondaryWeaponPressed = false;
+                command.MeleeWeaponPressed = false;
+                command.GrenadeWeaponPressed = false;
+                command.MeleePressed = false;
+                command.GrenadePressed = false;
+                command.InteractPressed = false;
+                command.InteractHeld = false;
+                command.HealPressed = false;
+                command.CameraTogglePressed = false;
+                command.FireModePressed = false;
+                command.InspectPressed = false;
+                command.HolsterTogglePressed = false;
                 scopeToggledOn = false;
+            }
+
+            interactionController?.UpdateRevive(command.InteractHeld, Time.deltaTime);
+
+            if (knockedDown)
+            {
+                command.Move = Vector2.ClampMagnitude(command.Move, 1f) * 0.35f;
+                command.WalkHeld = true;
+                command.SprintHeld = false;
+                command.JumpPressed = false;
+                command.CrouchHeld = true;
+                command.CrouchPressed = false;
+                command.SlidePressed = false;
+                command.AimHeld = false;
+                command.ScopeTogglePressed = false;
+                command.FirePressed = false;
+                command.FireHeld = false;
+                command.ReloadPressed = false;
+                command.PrimaryWeaponPressed = false;
+                command.SecondaryWeaponPressed = false;
+                command.MeleeWeaponPressed = false;
+                command.GrenadeWeaponPressed = false;
+                command.MeleePressed = false;
+                command.GrenadePressed = false;
+                command.HealPressed = false;
+                command.FireModePressed = false;
+                command.InspectPressed = false;
+                command.HolsterTogglePressed = false;
             }
 
             if (command.SprintHeld || command.HolsterTogglePressed
@@ -161,6 +242,7 @@ namespace SixArena.Player
                 Transform camT = cameraController.PlayerCamera.transform;
                 animationDriver.SetAimDirection(camT.position + camT.forward * 25f);
             }
+            motor.SetWeaponSpeedMultiplier(weaponController != null ? weaponController.GetMovementSpeedMultiplier() : 1f);
             motor.Simulate(command, cameraController.Yaw, Time.deltaTime);
             animationDriver.Synchronize(command, motor, Time.deltaTime);
 
@@ -168,7 +250,7 @@ namespace SixArena.Player
             bool isReloading = !isDead && weaponController != null && weaponController.IsReloading;
             bool isSwitching = !isDead && weaponController != null && weaponController.IsSwitchingWeapon;
             bool isUnarmed = weaponController == null || weaponController.IsUnarmed;
-            if (weaponController != null && !isDead)
+            if (weaponController != null && !isDead && !knockedDown)
             {
                 weaponController.Simulate(command);
                 isReloading = weaponController.IsReloading;
@@ -181,7 +263,17 @@ namespace SixArena.Player
                     (isReloading || isSwitching) ? null : weaponController.LeftHandIkTarget,
                     isSwitching ? null : weaponController.RightHandIkTarget);
                 cameraController.SetScopeBlend(weaponController.ScopeBlend);
-                if (command.FirePressed && !isUnarmed && !isReloading && !isSwitching)
+                bool triggeredKnifeSlash = command.MeleePressed ||
+                    (command.FirePressed && !isUnarmed && !isReloading && !isSwitching && weaponController.ActiveStats != null && weaponController.ActiveStats.category == WeaponCategory.Melee);
+
+                if (triggeredKnifeSlash)
+                {
+                    animationDriver.TriggerMelee();
+                    if (firstPersonRig != null)
+                        firstPersonRig.TriggerMeleeSlash(0.36f);
+                }
+                else if (command.FirePressed && !isUnarmed && !isReloading && !isSwitching
+                    && (weaponController.ActiveStats == null || weaponController.ActiveStats.category != WeaponCategory.Grenade))
                 {
                     animationDriver.TriggerFire();
                     if (firstPersonRig != null)
@@ -198,8 +290,14 @@ namespace SixArena.Player
                         firstPersonRig.TriggerWeaponSwitch();
                 }
             }
+            if (firstPersonRig == null && cameraController != null)
+                firstPersonRig = cameraController.FirstPersonRig;
+
             if (firstPersonRig != null)
             {
+                WeaponStatsSO stats = weaponController != null ? weaponController.ActiveStats : null;
+                WeaponVisualRig rig = weaponController != null ? weaponController.ActiveVisualRig : null;
+                bool useFpsRigGrips = cameraController != null && cameraController.ShouldUseFirstPersonViewmodel;
                 firstPersonRig.UpdateRig(
                     command,
                     motor,
@@ -207,7 +305,12 @@ namespace SixArena.Player
                     Time.deltaTime,
                     isUnarmed,
                     weaponController != null ? weaponController.ScopeBlend : 0f,
-                    weaponController != null ? weaponController.ReloadProgress : 0f);
+                    weaponController != null ? weaponController.ReloadProgress : 0f,
+                    stats != null ? stats.weaponId : WeaponId.None,
+                    stats != null ? stats.category : WeaponCategory.AssaultRifle,
+                    useFpsRigGrips ? rig?.RightHandGripTarget : null,
+                    useFpsRigGrips ? rig?.LeftHandGripTarget : null,
+                    weaponController != null && weaponController.IsHoldingGrenadeAim);
             }
             if (command.MeleePressed)
                 animationDriver.TriggerMelee();
@@ -231,7 +334,7 @@ namespace SixArena.Player
 
         private void LateUpdate()
         {
-            if (health != null && health.IsDead)
+            if (dropCountdownActive || (health != null && health.IsDead))
                 return;
             if (ownership != null && ownership.IsLocallyOwned && cameraController != null && cameraController.enabled)
                 cameraController.Follow();
@@ -240,7 +343,12 @@ namespace SixArena.Player
         private void OnApplicationFocus(bool hasFocus)
         {
             if (ownership != null && ownership.IsLocallyOwned)
-                SetCursorLocked(hasFocus);
+            {
+                if (!hasFocus)
+                    SetCursorLocked(false);
+                else if (!uiOverlayOpen && !dropCountdownActive)
+                    SetCursorLocked(true);
+            }
         }
 
         private void OnLocalOwnershipChanged(bool locallyOwned) => ConfigureLocalControl(locallyOwned);
@@ -253,6 +361,14 @@ namespace SixArena.Player
             {
                 cameraController.enabled = locallyOwned;
                 cameraController.SetCursorOwnership(locallyOwned);
+                if (locallyOwned)
+                {
+                    Transform anchor = cameraController.EnsureFirstPersonRig();
+                    if (firstPersonRig == null)
+                        firstPersonRig = cameraController.FirstPersonRig;
+                    if (weaponController != null && anchor != null)
+                        weaponController.SetFpsWeaponAnchor(anchor);
+                }
             }
 
             if (locallyOwned && Application.isPlaying)
